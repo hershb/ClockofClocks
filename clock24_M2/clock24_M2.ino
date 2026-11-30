@@ -93,6 +93,17 @@ const int NUM_HANDS = NUM_PAIRS * 2;
 //                             9      10      11      12
 // Test wiring: clocks 5<->6 and 7<->8 are swapped on the cable, and on clocks
 // 5-8 the top and bottom hands are swapped, so their pins are rearranged here
+// Set PCB_REV3 to 1 when this Mega is plugged into the rev 3 clock PCB (Megas on the
+// back). Its pins were re-assigned on 2026-11-29 so the PCB tracks don't cross -
+// the order looks random but must match the board exactly. Hand n here = PCB hand 24+n.
+#define PCB_REV3 0
+#if PCB_REV3
+//                     HAND NUMBER          1   2   3   4   5   6   7   8   9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24
+const uint8_t STEP_PINS[NUM_HANDS]   = {   8,  7, 17, 16, 29, 25, 42, 31,  6, 10, 24, 15, 40, 27, 50, 43, 11, A0, 26,  2, 47, 37, 53, 51 };
+const uint8_t DIR_PINS[NUM_HANDS]    = {   4, A4, 23, 48, 32, 28, 39, 33,  5, 12, 22, A3, 35, 30, 46, 44,  9, 13, 34, 14, 45, 36, 52, 49 };
+//                     CLOCK                1    2    3    4    5    6    7    8    9   10   11   12
+const uint8_t SENSOR_PINS[NUM_PAIRS] = { A7, A12, A5, A11, A1, A6, A9, A10, A2, A8, A13, A14 };
+#else
 //                     HAND NUMBER        1   2    3   4    5   6    7   8   9   10   11   12   13  14   15  16   17  18   19  20   21  22   23  24
 const uint8_t STEP_PINS[NUM_HANDS]   = {  3,  5,   7,  9,  11, 13,  15, 17, 31,  33,  35,  37,  23, 25,  27, 29,  53, 51,  49, 47,  39, 41,  43, 45 };
 // MEGA 2 test wiring: the DIR wires are shifted by one row of clocks - each
@@ -102,6 +113,7 @@ const uint8_t STEP_PINS[NUM_HANDS]   = {  3,  5,   7,  9,  11, 13,  15, 17, 31, 
 // Normal DIR order was:                    2,  4,   6,  8,  10, 12,  14, 16, 30,  32,  34,  36,  22, 24,  26, 28,  52, 50,  48, 46,  44, 42,  40, 38
 const uint8_t DIR_PINS[NUM_HANDS]    = {  30, 32,  34, 36,  22, 24,  26, 28, 52,  50,  48,  46,  38, 40,  42, 44,   2,  4,   6,  8,  10, 12,  14, 16 };
 const uint8_t SENSOR_PINS[NUM_PAIRS] = { A0, A1,  A2, A3,  A4, A5,  A8, A9, A10, A11, A12, A13 };
+#endif
 
 // For Mega 2
 // //                  HAND NUMBER        1   2     3   4   5   6    7   8   9   10   11   12   13  14   15  16   17  18   19  20   21  22   23  24

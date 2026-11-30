@@ -93,10 +93,22 @@ const int NUM_HANDS = NUM_PAIRS * 2;
 //                             9      10      11      12
 // Test wiring: clocks 5<->6 and 7<->8 are swapped on the cable, and on clocks
 // 5-8 the top and bottom hands are swapped, so their pins are rearranged here
+// Set PCB_REV3 to 1 when this Mega is plugged into the rev 3 clock PCB (Megas on the
+// back). Its pins were re-assigned on 2026-11-29 so the PCB tracks don't cross -
+// the order looks random but must match the board exactly.
+#define PCB_REV3 0
+#if PCB_REV3
+//                     HAND NUMBER          1   2   3   4   5   6   7   8   9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24
+const uint8_t STEP_PINS[NUM_HANDS]   = {  34, 28, 42, 47, A4, 52,  7, 17, 23, 24, 36, 32, 30, 48, 12,  4, 31, 25, 49, 39, 15, 44, 13, A2 };
+const uint8_t DIR_PINS[NUM_HANDS]    = {  43, 33,  5, 51,  2, 16,  6,  9, 27, 37, 45, 53, 14, 50, 10,  3, 26, 22, 38, 41, A5, 46, 11,  8 };
+//                     CLOCK                1    2    3    4    5    6    7    8    9   10   11   12
+const uint8_t SENSOR_PINS[NUM_PAIRS] = { A11, A7, A8, A3, A13, A10, A6, A1, A14, A12, A9, A0 };
+#else
 //                     HAND NUMBER        1   2    3   4    5   6    7   8   9   10   11   12   13  14   15  16   17  18   19  20   21  22   23  24
 const uint8_t STEP_PINS[NUM_HANDS] = { 3, 5, 7, 9, 11, 13, 15, 17, 31, 33, 35, 37, 23, 25, 27, 29, 53, 51, 49, 47, 45, 43, 41, 39 };
 const uint8_t DIR_PINS[NUM_HANDS] = { 2, 4, 6, 8, 10, 12, 14, 16, 30, 32, 34, 36, 22, 24, 26, 28, 52, 50, 48, 46, 44, 42, 40, 38 };
 const uint8_t SENSOR_PINS[NUM_PAIRS] = { A0, A1, A2, A3, A4, A5, A8, A9, A10, A11, A12, A13 };
+#endif
 
 // For Mega 2
 // //                     HAND NUMBER        1   2     3   4   5   6    7   8   9   10   11   12   13  14   15  16   17  18   19  20   21  22   23  24
