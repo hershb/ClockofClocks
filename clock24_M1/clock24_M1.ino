@@ -1555,4 +1555,9 @@ void loop() {
 
   if (paused || !homed) return;
   patternStep();
+// for (int cycles = 1; cycles < 3; cycles ++ ) {
+
+//    showMode( cycles);
+// }
+//  delay(2000);
 }

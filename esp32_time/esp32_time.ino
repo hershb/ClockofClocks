@@ -11,7 +11,9 @@
 //   t          print the time and what was last sent
 //   d 5        send digit 5 now (test)
 //   c h        send a command letter to the Mega (h = home, f = free ...)
-//   s          send the current minute digit again
+//   s          send the current digit again
+//   u / n      show minute UNITS (normal) / minute TENS (test: changes every 10 min,
+//              simulates the second board)
 //
 // Wiring: SDA 21, SCL 22 -> BSS138 level shifter -> Mega 1 pins 20 (SDA), 21 (SCL),
 //         plus GND. Colon LED: LED_PIN -> 330 ohm -> LED -> GND.
@@ -25,7 +27,7 @@
 // ================= SETTINGS =================
 const int SDA_PIN = 21;
 const int SCL_PIN = 22;
-const int LED_PIN = 2;              // colon LED (2 = the on-board LED on most ESP32 DevKits)
+const int LED_PIN = 5;              // colon LED (5 = the on-board LED on the SparkFun ESP32 Thing)
 const uint8_t MINUTE_UNITS_ADDR = 0x10;
 
 // Time zone (POSIX format, handles daylight saving). Melbourne / Sydney:
@@ -34,6 +36,11 @@ const char *NTP_1 = "pool.ntp.org";
 const char *NTP_2 = "time.google.com";
 
 const unsigned int LED_ON_MS = 500; // colon on for the first half of every second
+
+// Which digit this board shows. false = minute units (its real job).
+// true = minute TENS, a test that changes every 10 minutes to simulate the
+// second board. Can also be switched while running with u / n.
+bool showMinuteTens = true;
 
 // ================= I2C =================
 bool sendToMega(uint8_t addr, char type, uint8_t value) {
@@ -49,8 +56,7 @@ bool sendToMega(uint8_t addr, char type, uint8_t value) {
 
 // ================= TIME =================
 bool timeValid = false;
-int lastMinute = -1;                // minute whose digit has been sent
-int sentDigit = -1;
+int sentDigit = -1;                 // digit the Mega last accepted (-1 = send now)
 
 bool getTime(struct tm &t) {
   if (!getLocalTime(&t, 0)) return false;
@@ -63,27 +69,29 @@ void printTime() {
   char buf[40];
   strftime(buf, sizeof(buf), "%a %d %b %Y %H:%M:%S %Z", &t);
   Serial.print(buf);
-  Serial.print("   last digit sent: ");
+  Serial.print("   showing minute ");
+  Serial.print(showMinuteTens ? "TENS" : "units");
+  Serial.print(", last digit sent: ");
   Serial.println(sentDigit);
 }
 
-// Called often: sends the minute-units digit when the minute changes. If the
-// Mega didn't answer, lastMinute is not updated, so it tries again next time.
+// Called often: sends the digit whenever it changes. If the Mega didn't
+// answer, sentDigit is not updated, so it tries again a second later.
 void updateClock() {
   struct tm t;
   if (!getTime(t)) return;
   if (!timeValid) { timeValid = true; Serial.print("Time synced: "); printTime(); }
-  if (t.tm_min == lastMinute) return;
+  int digit = showMinuteTens ? t.tm_min / 10 : t.tm_min % 10;
+  if (digit == sentDigit) return;
 
   static unsigned long lastTry = 0;
   if (millis() - lastTry < 1000) return;   // retry at most once a second
   lastTry = millis();
 
-  int digit = t.tm_min % 10;
   if (sendToMega(MINUTE_UNITS_ADDR, 'D', digit)) {
-    lastMinute = t.tm_min;
     sentDigit = digit;
-    Serial.printf("%02d:%02d  sent minute digit %d\n", t.tm_hour, t.tm_min, digit);
+    Serial.printf("%02d:%02d  sent minute %s digit %d\n", t.tm_hour, t.tm_min,
+                  showMinuteTens ? "TENS" : "units", digit);
   }
 }
 
@@ -126,8 +134,13 @@ void handleLine(String line) {
   else if (cmd == 'c' && arg.length()) {
     if (sendToMega(MINUTE_UNITS_ADDR, 'C', arg.charAt(0))) Serial.printf("Sent command %c\n", arg.charAt(0));
   }
-  else if (cmd == 's') lastMinute = -1;             // updateClock sends it again
-  else Serial.println("Commands: t, d <0-9>, c <letter>, s");
+  else if (cmd == 's') sentDigit = -1;              // updateClock sends it again
+  else if (cmd == 'u' || cmd == 'n') {
+    showMinuteTens = (cmd == 'n');
+    sentDigit = -1;
+    Serial.println(showMinuteTens ? "Showing minute TENS (test)" : "Showing minute units");
+  }
+  else Serial.println("Commands: t, d <0-9>, c <letter>, s, u (units), n (tens)");
 }
 
 // ================= SETUP / LOOP =================
