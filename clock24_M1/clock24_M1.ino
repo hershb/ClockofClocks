@@ -96,11 +96,13 @@ const int NUM_HANDS = NUM_PAIRS * 2;
 // Set PCB_REV3 to 1 when this Mega is plugged into the rev 3 clock PCB (Megas on the
 // back). Its pins were re-assigned on 2026-11-29 so the PCB tracks don't cross -
 // the order looks random but must match the board exactly.
-#define PCB_REV3 0
+#define PCB_REV3 1
 #if PCB_REV3
+// On the rev 3 PCB the driver the board calls hand 1 (net 1S/1D) turns the
+// BOTTOM hand, so each clock's two entries are swapped here: odd hand = top.
 //                     HAND NUMBER          1   2   3   4   5   6   7   8   9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24
-const uint8_t STEP_PINS[NUM_HANDS]   = {  34, 28, 42, 47, A4, 52,  7, 17, 23, 24, 36, 32, 30, 48, 12,  4, 31, 25, 49, 39, 15, 44, 13, A2 };
-const uint8_t DIR_PINS[NUM_HANDS]    = {  43, 33,  5, 51,  2, 16,  6,  9, 27, 37, 45, 53, 14, 50, 10,  3, 26, 22, 38, 41, A5, 46, 11,  8 };
+const uint8_t STEP_PINS[NUM_HANDS]   = {  28,  34,  47,  42,  52,  A4,  17,   7,  24,  23,  32,  36,  48,  30,   4,  12,  25,  31,  39,  49,  44,  15,  A2,  13 };
+const uint8_t DIR_PINS[NUM_HANDS]    = {  33,  43,  51,   5,  16,   2,   9,   6,  37,  27,  53,  45,  50,  14,   3,  10,  22,  26,  41,  38,  46,  A5,   8,  11 };
 //                     CLOCK                1    2    3    4    5    6    7    8    9   10   11   12
 const uint8_t SENSOR_PINS[NUM_PAIRS] = { A11, A7, A8, A3, A13, A10, A6, A1, A14, A12, A9, A0 };
 #else
@@ -126,7 +128,16 @@ const int DETECTED = HIGH;  // sensor reads 1 when a hand reflects
 const int CW = LOW;         // DIR level that turns the hands clockwise from the front
 
 // ================= MOTOR SETUP =================
-const long STEPS_PER_REV = 180L * 64;  // steps per turn of the hand (11,520)
+// Microstepping is set by the drivers' MS1/MS2 pins. The test rig left them open
+// (pulled low inside the TMC2208 = 8x); the rev 3 PCB ties them to 5V = 16x, so
+// a turn takes twice the steps. Step delays are divided by the same factor so
+// the hands keep the same speed in degrees per second.
+#if PCB_REV3
+const int MICROSTEP_SCALE = 2;  // 16x
+#else
+const int MICROSTEP_SCALE = 1;  // 8x
+#endif
+const long STEPS_PER_REV = 180L * 64 * MICROSTEP_SCALE;  // steps per turn of the hand (11,520 at 8x, 23,040 at 16x)
 
 // Where each hand is set by hand before calibrating: top hands up, bottom
 // hands down, so each clock's pair forms one straight vertical line.
@@ -177,15 +188,15 @@ const float SPIN_MOVE[NUM_HANDS] = { 45, -45, 45, -45, 45, -45, 45, -45, 45, -45
 // ================= TIMING =================
 // Homing and calibration must use the same speed, or the sensor triggers at a
 // slightly different point and the stored calibration no longer matches.
-const unsigned int STEP_DELAY_US = 200;  // homing + calibration - quietest speed (smaller = faster)
+const unsigned int STEP_DELAY_US = 200 / MICROSTEP_SCALE;  // homing + calibration - quietest speed (smaller = faster)
 const unsigned long TICK_US = STEP_DELAY_US * 2UL;
 
-const unsigned int PATTERN_STEP_DELAY_US = 200;  // shapes, jog and test
-const unsigned int SPIN_STEP_DELAY_US = 300;     // the running pattern (p) - bigger = slower
+const unsigned int PATTERN_STEP_DELAY_US = 200 / MICROSTEP_SCALE;  // shapes, jog and test
+const unsigned int SPIN_STEP_DELAY_US = 300 / MICROSTEP_SCALE;     // the running pattern (p) - bigger = slower
 const unsigned long PATTERN_TICK_US = PATTERN_STEP_DELAY_US * 2UL;
 
 const long HOME_MAX_STEPS = STEPS_PER_REV * 2;  // give up after 2 turns
-const long CLEAR_MARGIN = 100;                  // extra steps past the sensor when clearing
+const long CLEAR_MARGIN = 100L * MICROSTEP_SCALE;                  // extra steps past the sensor when clearing
 const long CHECK_STEPS = STEPS_PER_REV / 4;     // 90° - if still blocked after this, it's the other hand
 
 // true = keep the motors powered after moves so hands can't drift
@@ -742,7 +753,7 @@ void testHands(int only) {
 // Needs no homing or calibration. Send any key to stop early.
 // Speed for the w, v and x tests. Faster than homing so the tests are quick; change it while
 // running with "r <us>" to find the quietest speed (not saved).
-unsigned int testStepDelayUs = 50;  // smaller = faster
+unsigned int testStepDelayUs = 50 / MICROSTEP_SCALE;  // smaller = faster
 #define WIRING_CHECK_TICK_US (testStepDelayUs * 2UL)
 const unsigned long WIRING_CHECK_PAUSE_MS = 400;       // gap between hands
 const long WIRING_SAMPLE_STEPS = STEPS_PER_REV / 360;  // read the sensor every 1°

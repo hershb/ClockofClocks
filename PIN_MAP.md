@@ -9,59 +9,59 @@ Hands are numbered 1-48 (top hand = clock x 2 - 1). Both hands of a clock share 
 
 | Clock | Hand | Top/bottom | STEP | DIR | Sensor |
 |---:|---:|---|---:|---:|---:|
-| 1 | 1 | top | 34 | 43 | A11 |
-| 1 | 2 | bottom | 28 | 33 | " |
-| 2 | 3 | top | 42 | 5 | A7 |
-| 2 | 4 | bottom | 47 | 51 | " |
-| 3 | 5 | top | A4 | 2 | A8 |
-| 3 | 6 | bottom | 52 | 16 | " |
-| 4 | 7 | top | 7 | 6 | A3 |
-| 4 | 8 | bottom | 17 | 9 | " |
-| 5 | 9 | top | 23 | 27 | A13 |
-| 5 | 10 | bottom | 24 | 37 | " |
-| 6 | 11 | top | 36 | 45 | A10 |
-| 6 | 12 | bottom | 32 | 53 | " |
-| 7 | 13 | top | 30 | 14 | A6 |
-| 7 | 14 | bottom | 48 | 50 | " |
-| 8 | 15 | top | 12 | 10 | A1 |
-| 8 | 16 | bottom | 4 | 3 | " |
-| 9 | 17 | top | 31 | 26 | A14 |
-| 9 | 18 | bottom | 25 | 22 | " |
-| 10 | 19 | top | 49 | 38 | A12 |
-| 10 | 20 | bottom | 39 | 41 | " |
-| 11 | 21 | top | 15 | A5 | A9 |
-| 11 | 22 | bottom | 44 | 46 | " |
-| 12 | 23 | top | 13 | 11 | A0 |
-| 12 | 24 | bottom | A2 | 8 | " |
+| 1 | 1 | top | 28 | 33 | A11 |
+| 1 | 2 | bottom | 34 | 43 | " |
+| 2 | 3 | top | 47 | 51 | A7 |
+| 2 | 4 | bottom | 42 | 5 | " |
+| 3 | 5 | top | 52 | 16 | A8 |
+| 3 | 6 | bottom | A4 | 2 | " |
+| 4 | 7 | top | 17 | 9 | A3 |
+| 4 | 8 | bottom | 7 | 6 | " |
+| 5 | 9 | top | 24 | 37 | A13 |
+| 5 | 10 | bottom | 23 | 27 | " |
+| 6 | 11 | top | 32 | 53 | A10 |
+| 6 | 12 | bottom | 36 | 45 | " |
+| 7 | 13 | top | 48 | 50 | A6 |
+| 7 | 14 | bottom | 30 | 14 | " |
+| 8 | 15 | top | 4 | 3 | A1 |
+| 8 | 16 | bottom | 12 | 10 | " |
+| 9 | 17 | top | 25 | 22 | A14 |
+| 9 | 18 | bottom | 31 | 26 | " |
+| 10 | 19 | top | 39 | 41 | A12 |
+| 10 | 20 | bottom | 49 | 38 | " |
+| 11 | 21 | top | 44 | 46 | A9 |
+| 11 | 22 | bottom | 15 | A5 | " |
+| 12 | 23 | top | A2 | 8 | A0 |
+| 12 | 24 | bottom | 13 | 11 | " |
 
 ### Mega 2 (COM8) - bottom half, hands 25-48, clocks 13-24
 
 | Clock | Hand | Top/bottom | STEP | DIR | Sensor |
 |---:|---:|---|---:|---:|---:|
-| 13 | 25 | top | 8 | 4 | A7 |
-| 13 | 26 | bottom | 7 | A4 | " |
-| 14 | 27 | top | 17 | 23 | A12 |
-| 14 | 28 | bottom | 16 | 48 | " |
-| 15 | 29 | top | 29 | 32 | A5 |
-| 15 | 30 | bottom | 25 | 28 | " |
-| 16 | 31 | top | 42 | 39 | A11 |
-| 16 | 32 | bottom | 31 | 33 | " |
-| 17 | 33 | top | 6 | 5 | A1 |
-| 17 | 34 | bottom | 10 | 12 | " |
-| 18 | 35 | top | 24 | 22 | A6 |
-| 18 | 36 | bottom | 15 | A3 | " |
-| 19 | 37 | top | 40 | 35 | A9 |
-| 19 | 38 | bottom | 27 | 30 | " |
-| 20 | 39 | top | 50 | 46 | A10 |
-| 20 | 40 | bottom | 43 | 44 | " |
-| 21 | 41 | top | 11 | 9 | A2 |
-| 21 | 42 | bottom | A0 | 13 | " |
-| 22 | 43 | top | 26 | 34 | A8 |
-| 22 | 44 | bottom | 2 | 14 | " |
-| 23 | 45 | top | 47 | 45 | A13 |
-| 23 | 46 | bottom | 37 | 36 | " |
-| 24 | 47 | top | 53 | 52 | A14 |
-| 24 | 48 | bottom | 51 | 49 | " |
+| 13 | 25 | top | 7 | A4 | A7 |
+| 13 | 26 | bottom | 8 | 4 | " |
+| 14 | 27 | top | 16 | 48 | A12 |
+| 14 | 28 | bottom | 17 | 23 | " |
+| 15 | 29 | top | 25 | 28 | A5 |
+| 15 | 30 | bottom | 29 | 32 | " |
+| 16 | 31 | top | 31 | 33 | A11 |
+| 16 | 32 | bottom | 42 | 39 | " |
+| 17 | 33 | top | 10 | 12 | A1 |
+| 17 | 34 | bottom | 6 | 5 | " |
+| 18 | 35 | top | 15 | A3 | A6 |
+| 18 | 36 | bottom | 24 | 22 | " |
+| 19 | 37 | top | 27 | 30 | A9 |
+| 19 | 38 | bottom | 40 | 35 | " |
+| 20 | 39 | top | 43 | 44 | A10 |
+| 20 | 40 | bottom | 50 | 46 | " |
+| 21 | 41 | top | A0 | 13 | A2 |
+| 21 | 42 | bottom | 11 | 9 | " |
+| 22 | 43 | top | 2 | 14 | A8 |
+| 22 | 44 | bottom | 26 | 34 | " |
+| 23 | 45 | top | 37 | 36 | A13 |
+| 23 | 46 | bottom | 47 | 45 | " |
+| 24 | 47 | top | 51 | 49 | A14 |
+| 24 | 48 | bottom | 53 | 52 | " |
 
 ### Rev 3 - every Mega pin
 
@@ -71,64 +71,64 @@ Hands are numbered 1-48 (top hand = clock x 2 - 1). Both hands of a clock share 
 |---:|---|
 | 0 | USB serial (keep free) |
 | 1 | USB serial (keep free) |
-| 2 | DIR hand 5 |
-| 3 | DIR hand 16 |
-| 4 | STEP hand 16 |
-| 5 | DIR hand 3 |
-| 6 | DIR hand 7 |
-| 7 | STEP hand 7 |
-| 8 | DIR hand 24 |
-| 9 | DIR hand 8 |
-| 10 | DIR hand 15 |
-| 11 | DIR hand 23 |
-| 12 | STEP hand 15 |
-| 13 | STEP hand 23 |
-| 14 | DIR hand 13 |
-| 15 | STEP hand 21 |
-| 16 | DIR hand 6 |
-| 17 | STEP hand 8 |
+| 2 | DIR hand 6 |
+| 3 | DIR hand 15 |
+| 4 | STEP hand 15 |
+| 5 | DIR hand 4 |
+| 6 | DIR hand 8 |
+| 7 | STEP hand 8 |
+| 8 | DIR hand 23 |
+| 9 | DIR hand 7 |
+| 10 | DIR hand 16 |
+| 11 | DIR hand 24 |
+| 12 | STEP hand 16 |
+| 13 | STEP hand 24 |
+| 14 | DIR hand 14 |
+| 15 | STEP hand 22 |
+| 16 | DIR hand 5 |
+| 17 | STEP hand 7 |
 | 18 | Link to the other Mega |
 | 19 | EN (shared by both Megas, all drivers) |
 | 20 | I2C SDA from ESP32 |
 | 21 | I2C SCL from ESP32 |
-| 22 | DIR hand 18 |
-| 23 | STEP hand 9 |
-| 24 | STEP hand 10 |
-| 25 | STEP hand 18 |
-| 26 | DIR hand 17 |
-| 27 | DIR hand 9 |
-| 28 | STEP hand 2 |
+| 22 | DIR hand 17 |
+| 23 | STEP hand 10 |
+| 24 | STEP hand 9 |
+| 25 | STEP hand 17 |
+| 26 | DIR hand 18 |
+| 27 | DIR hand 10 |
+| 28 | STEP hand 1 |
 | 29 | free |
-| 30 | STEP hand 13 |
-| 31 | STEP hand 17 |
-| 32 | STEP hand 12 |
-| 33 | DIR hand 2 |
-| 34 | STEP hand 1 |
+| 30 | STEP hand 14 |
+| 31 | STEP hand 18 |
+| 32 | STEP hand 11 |
+| 33 | DIR hand 1 |
+| 34 | STEP hand 2 |
 | 35 | free |
-| 36 | STEP hand 11 |
-| 37 | DIR hand 10 |
-| 38 | DIR hand 19 |
-| 39 | STEP hand 20 |
+| 36 | STEP hand 12 |
+| 37 | DIR hand 9 |
+| 38 | DIR hand 20 |
+| 39 | STEP hand 19 |
 | 40 | free |
-| 41 | DIR hand 20 |
-| 42 | STEP hand 3 |
-| 43 | DIR hand 1 |
-| 44 | STEP hand 22 |
-| 45 | DIR hand 11 |
-| 46 | DIR hand 22 |
-| 47 | STEP hand 4 |
-| 48 | STEP hand 14 |
-| 49 | STEP hand 19 |
-| 50 | DIR hand 14 |
-| 51 | DIR hand 4 |
-| 52 | STEP hand 6 |
-| 53 | DIR hand 12 |
+| 41 | DIR hand 19 |
+| 42 | STEP hand 4 |
+| 43 | DIR hand 2 |
+| 44 | STEP hand 21 |
+| 45 | DIR hand 12 |
+| 46 | DIR hand 21 |
+| 47 | STEP hand 3 |
+| 48 | STEP hand 13 |
+| 49 | STEP hand 20 |
+| 50 | DIR hand 13 |
+| 51 | DIR hand 3 |
+| 52 | STEP hand 5 |
+| 53 | DIR hand 11 |
 | A0 | Sensor clock 12 |
 | A1 | Sensor clock 8 |
-| A2 | STEP hand 24 |
+| A2 | STEP hand 23 |
 | A3 | Sensor clock 4 |
-| A4 | STEP hand 5 |
-| A5 | DIR hand 21 |
+| A4 | STEP hand 6 |
+| A5 | DIR hand 22 |
 | A6 | Sensor clock 7 |
 | A7 | Sensor clock 2 |
 | A8 | Sensor clock 3 |
@@ -146,63 +146,63 @@ Hands are numbered 1-48 (top hand = clock x 2 - 1). Both hands of a clock share 
 |---:|---|
 | 0 | USB serial (keep free) |
 | 1 | USB serial (keep free) |
-| 2 | STEP hand 44 |
+| 2 | STEP hand 43 |
 | 3 | free |
-| 4 | DIR hand 25 |
-| 5 | DIR hand 33 |
-| 6 | STEP hand 33 |
-| 7 | STEP hand 26 |
-| 8 | STEP hand 25 |
-| 9 | DIR hand 41 |
-| 10 | STEP hand 34 |
-| 11 | STEP hand 41 |
-| 12 | DIR hand 34 |
-| 13 | DIR hand 42 |
-| 14 | DIR hand 44 |
-| 15 | STEP hand 36 |
-| 16 | STEP hand 28 |
-| 17 | STEP hand 27 |
+| 4 | DIR hand 26 |
+| 5 | DIR hand 34 |
+| 6 | STEP hand 34 |
+| 7 | STEP hand 25 |
+| 8 | STEP hand 26 |
+| 9 | DIR hand 42 |
+| 10 | STEP hand 33 |
+| 11 | STEP hand 42 |
+| 12 | DIR hand 33 |
+| 13 | DIR hand 41 |
+| 14 | DIR hand 43 |
+| 15 | STEP hand 35 |
+| 16 | STEP hand 27 |
+| 17 | STEP hand 28 |
 | 18 | Link to the other Mega |
 | 19 | EN (shared by both Megas, all drivers) |
 | 20 | free |
 | 21 | free |
-| 22 | DIR hand 35 |
-| 23 | DIR hand 27 |
-| 24 | STEP hand 35 |
-| 25 | STEP hand 30 |
-| 26 | STEP hand 43 |
-| 27 | STEP hand 38 |
-| 28 | DIR hand 30 |
-| 29 | STEP hand 29 |
-| 30 | DIR hand 38 |
-| 31 | STEP hand 32 |
-| 32 | DIR hand 29 |
-| 33 | DIR hand 32 |
-| 34 | DIR hand 43 |
-| 35 | DIR hand 37 |
-| 36 | DIR hand 46 |
-| 37 | STEP hand 46 |
+| 22 | DIR hand 36 |
+| 23 | DIR hand 28 |
+| 24 | STEP hand 36 |
+| 25 | STEP hand 29 |
+| 26 | STEP hand 44 |
+| 27 | STEP hand 37 |
+| 28 | DIR hand 29 |
+| 29 | STEP hand 30 |
+| 30 | DIR hand 37 |
+| 31 | STEP hand 31 |
+| 32 | DIR hand 30 |
+| 33 | DIR hand 31 |
+| 34 | DIR hand 44 |
+| 35 | DIR hand 38 |
+| 36 | DIR hand 45 |
+| 37 | STEP hand 45 |
 | 38 | free |
-| 39 | DIR hand 31 |
-| 40 | STEP hand 37 |
+| 39 | DIR hand 32 |
+| 40 | STEP hand 38 |
 | 41 | free |
-| 42 | STEP hand 31 |
-| 43 | STEP hand 40 |
-| 44 | DIR hand 40 |
-| 45 | DIR hand 45 |
-| 46 | DIR hand 39 |
-| 47 | STEP hand 45 |
-| 48 | DIR hand 28 |
-| 49 | DIR hand 48 |
-| 50 | STEP hand 39 |
-| 51 | STEP hand 48 |
-| 52 | DIR hand 47 |
-| 53 | STEP hand 47 |
-| A0 | STEP hand 42 |
+| 42 | STEP hand 32 |
+| 43 | STEP hand 39 |
+| 44 | DIR hand 39 |
+| 45 | DIR hand 46 |
+| 46 | DIR hand 40 |
+| 47 | STEP hand 46 |
+| 48 | DIR hand 27 |
+| 49 | DIR hand 47 |
+| 50 | STEP hand 40 |
+| 51 | STEP hand 47 |
+| 52 | DIR hand 48 |
+| 53 | STEP hand 48 |
+| A0 | STEP hand 41 |
 | A1 | Sensor clock 17 |
 | A2 | Sensor clock 21 |
-| A3 | DIR hand 36 |
-| A4 | DIR hand 26 |
+| A3 | DIR hand 35 |
+| A4 | DIR hand 25 |
 | A5 | Sensor clock 15 |
 | A6 | Sensor clock 18 |
 | A7 | Sensor clock 13 |
