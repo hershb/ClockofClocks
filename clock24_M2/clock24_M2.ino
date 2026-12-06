@@ -24,10 +24,14 @@
 //   w 1 360      full turn per hand, so every hand passes its sensor
 //   w 1 360 on Mega 1 runs hands 1-24, then signals Mega 2 (pin 18) to run 25-48
 //   w 1 -360     same but CCW - a hand that goes CW instead has a DIR fault
-//   v            fast sensor sweep (~3 s): all top hands turn once together, then all
+//   v            fast sensor sweep (~3 s): all top hands turn once together, then allMega 2 is on port 23 and Mega 1 is 25
+
 //                bottom hands, with background and peak voltage for every sensor
 //   x            crosstalk test: each hand turns once alone; reports any other
 //                clock's sensor that fires (~35 s)
+//   i 3          one-clock sensor test: clock 3's top hand turns once, then its bottom
+//                hand, showing the sensor voltage every 5° as a bar, then a summary
+//   i 3 0        live sensor voltage for clock 3, motors still (wave paper in front)
 //   r 80         set the speed of the w, v and x tests (us per step, smaller =
 //                faster; homing uses STEP_DELAY_US). Not saved.
 //   t            test every hand in turn: should turn CW from UP to RIGHT
@@ -1145,6 +1149,143 @@ void crosstalkTest() {
   if (!HOLD_POSITION) disableSteppers();
 }
 
+// ================= ONE-CLOCK SENSOR TEST =================
+// i <clock>     turns that clock's top hand one full turn CW, then its bottom
+//               hand, printing the sensor voltage every 5 deg as a bar (and at
+//               every change between clear and detected), then a summary for
+//               each hand. Only this clock moves. Any key stops.
+// i <clock> 0   live voltage with the motors still, 4 readings a second - for
+//               waving paper or a hand in front of the sensor. Any key stops.
+// Full turns, so the hands end where they started (homing is kept).
+const int SENSOR_TEST_PRINT_DEG = 5;
+const float SENSOR_TEST_THRESHOLD_V = 3.0;  // a hand needs to read above this
+
+bool sensorTestKey() {  // true (and the key is thrown away) if a key was sent
+  if (!Serial.available()) return false;
+  delay(5);
+  while (Serial.available()) Serial.read();
+  return true;
+}
+
+// "2.47 V |###################     |          " - 40 characters = 5 V, the
+// extra | marks 3.0 V, the level a hand has to reach
+void printVoltBar(float v) {
+  Serial.print(v, 2);
+  Serial.print(F(" V |"));
+  int n = (int)(v * 8 + 0.5);
+  for (int i = 0; i < 40; i++) {
+    if (i < n) Serial.print('#');
+    else Serial.print(i == (int)(SENSOR_TEST_THRESHOLD_V * 8) ? '|' : ' ');
+  }
+  Serial.print(F("|"));
+}
+
+void printSensorName(int p) {
+  Serial.print(F("Clock "));
+  Serial.print(p + 1 + CLOCK_BASE);
+  Serial.print(F(" sensor (Mega pin A"));
+  Serial.print(SENSOR_PINS[p] - A0);
+  Serial.print(F(")"));
+}
+
+void sensorTestLive(int p) {
+  printSensorName(p);
+  Serial.println(F(" - live voltage, motors still. Any key stops."));
+  while (Serial.available()) Serial.read();
+  float lo = 99, hi = 0;
+  while (!sensorTestKey()) {
+    float v = readSensorVolts(p);
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+    printVoltBar(v);
+    Serial.println(sensorDetected(p) ? F("  DETECTED") : F(""));
+    delay(250);
+  }
+  Serial.print(F("Stopped. Lowest "));
+  Serial.print(lo, 2);
+  Serial.print(F(" V, highest "));
+  Serial.print(hi, 2);
+  Serial.println(F(" V"));
+}
+
+// One full CW turn of hand m, reading its clock's sensor every degree.
+// Returns false if stopped by a key.
+bool sensorTestHand(int m) {
+  int p = m / 2;
+  Serial.println();
+  printHand(m);
+  Serial.print(F(" - one full turn CW"));
+  Serial.println(homed ? F(" (angle = where the hand points, 0 = up)") : F(" (angle = degrees turned so far - not homed)"));
+
+  float lo = 99, hi = 0;
+  int firstOn = -1, lastOn = -1, zones = 0;
+  bool everClear = false, lastDet = false;
+  long s[NUM_HANDS] = { 0 };
+  bool stopped = false;
+
+  for (int deg = 1; deg <= 360; deg++) {
+    s[m] = degreesToSteps(deg) - degreesToSteps(deg - 1);
+    moveStepsAt(s, WIRING_CHECK_TICK_US);
+
+    float v = readSensorVolts(p);
+    bool det = sensorDetected(p);
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+    if (!det) everClear = true;
+    int angle = homed ? (int)(handPos[m] * 360L / STEPS_PER_REV) : deg % 360;
+    if (det) {
+      if (!lastDet) zones++;
+      if (firstOn < 0) firstOn = angle;
+      lastOn = angle;
+    }
+
+    if (deg % SENSOR_TEST_PRINT_DEG == 0 || det != lastDet) {
+      Serial.print(angle < 10 ? F("    ") : angle < 100 ? F("   ") : F("  "));
+      Serial.print(angle);
+      Serial.print(F(" deg  "));
+      printVoltBar(v);
+      Serial.println(det ? F("  DETECTED") : F(""));
+    }
+    lastDet = det;
+
+    if (sensorTestKey()) {
+      stopped = true;
+      break;
+    }
+  }
+
+  printHand(m);
+  Serial.print(stopped ? F(": STOPPED - lowest ") : F(": lowest "));
+  Serial.print(lo, 2);
+  Serial.print(F(" V, highest "));
+  Serial.print(hi, 2);
+  Serial.print(F(" V"));
+  if (!everClear) Serial.print(F("   <- NEVER CLEARED (stuck high: light or wiring)"));
+  else if (zones == 0) Serial.print(hi < SENSOR_TEST_THRESHOLD_V ? F("   <- never above 3.0 V: hand not seen") : F("   <- above 3.0 V but the digital input never fired"));
+  else {
+    Serial.print(F(", detected "));
+    Serial.print(firstOn);
+    Serial.print(F("-"));
+    Serial.print(lastOn);
+    Serial.print(F(" deg"));
+    if (zones > 1) Serial.print(F("   <- fired in more than one place"));
+  }
+  if (lo > 1.0) Serial.print(F("   <- high background: stray light or wiring?"));
+  Serial.println();
+  return !stopped;
+}
+
+void sensorTestClock(int p) {
+  printSensorName(p);
+  Serial.println(F(" test - top hand turns once, then the bottom hand. Any key stops."));
+  Serial.print(F("Before moving: "));
+  printVoltBar(readSensorVolts(p));
+  Serial.println(sensorDetected(p) ? F("  DETECTED") : F(""));
+  while (Serial.available()) Serial.read();
+  if (sensorTestHand(p * 2)) sensorTestHand(p * 2 + 1);
+  if (!HOLD_POSITION) disableSteppers();
+}
+
 // ================= SENSOR MONITOR =================
 // Prints a line only when a sensor changes between detected and clear (the
 // digital reading homing uses), showing which clock changed and every clock
@@ -1366,6 +1507,23 @@ void handleCommand(String line) {
       paused = true;
       sensorSweep();                // hands end where they started (full turns)
       break;
+
+    case 'i':
+      {
+        paused = true;
+        int clk = hand;
+        // Clock numbers are the display's: 1-12 on Mega 1, 13-24 on Mega 2
+        // (Mega 2 also takes 1-12 as its own clocks)
+        if (CLOCK_BASE && clk > CLOCK_BASE) clk -= CLOCK_BASE;
+        if (clk < 1 || clk > NUM_PAIRS) {
+          if (BOARD_ID == 1 && hand > NUM_PAIRS && hand <= 2 * NUM_PAIRS) Serial.println(F("Clocks 13-24 are on Mega 2 - use its USB"));
+          else Serial.println(BOARD_ID == 1 ? F("Usage: i <clock 1-12> (add 0 for live voltage)") : F("Usage: i <clock 13-24> (add 0 for live voltage)"));
+          break;
+        }
+        if (space > 0 && value == 0) sensorTestLive(clk - 1);
+        else sensorTestClock(clk - 1);
+        break;
+      }
 
     case 'j':
       paused = true;
