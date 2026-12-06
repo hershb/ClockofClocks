@@ -12,7 +12,7 @@
 // HOME: at power-on (once calibrated) and with h. Each hand runs CW to its
 // sensor, then moves its calibrated angle, ending pointing up.
 //
-// Serial Monitor: 9600 baud, line ending "Newline". Commands:
+// Serial Monitor: 115200 baud, line ending "Newline". Commands:
 //   h            home all hands
 //   c            calibrate (top hands up, bottom hands down first)
 //   d            show the stored calibration
@@ -31,6 +31,9 @@
 //   i 3          one-clock sensor test: clock 3's top hand turns once, then its bottom
 //                hand, showing the sensor voltage every 5° as a bar, then a summary
 //   i 3 0        live sensor voltage for clock 3, motors still (wave paper in front)
+//   e            show which clocks are fitted (h c v x s t w skip the rest)
+//   e 1 3        only clocks 1 and 3 are fitted - saved in EEPROM; e all = every clock.
+//                Clock numbers are the display's (13-24 on Mega 2); set each Mega on its own USB
 //   r 80         set the speed of the w, v and x tests (us per step, smaller =
 //                faster; homing uses STEP_DELAY_US). Not saved.
 //   t            test every hand in turn: should turn CW from UP to RIGHT
@@ -136,11 +139,22 @@ const int CW = LOW;         // DIR level that turns the hands clockwise from the
 // a turn takes twice the steps. Step delays are divided by the same factor so
 // the hands keep the same speed in degrees per second.
 #if PCB_REV3
-const int MICROSTEP_SCALE = 2;  // 16x
+// 2026-12-06: MS1/MS2 read 5V on the rev 3 board, but every driver moves as 8x
+// (j 1 90 = half turn with 2, exactly repeatable), so 8x is used. If j 1 90 ever
+// moves only an eighth of a turn, the drivers have gone to 16x: set this to 2.
+const int MICROSTEP_SCALE = 1;  // 8x (2 = 16x)
 #else
 const int MICROSTEP_SCALE = 1;  // 8x
 #endif
 const long STEPS_PER_REV = 180L * 64 * MICROSTEP_SCALE;  // steps per turn of the hand (11,520 at 8x, 23,040 at 16x)
+// Speed: all step delays below are divided by this. On the rev 3 board the hands
+// ran smoothly at twice the old speed (100 us/step at 8x) and chatter at 200 us,
+// so rev 3 uses 2. The r command still changes the w, v, x and i test speed.
+#if PCB_REV3
+const int SPEED_FACTOR = 2;
+#else
+const int SPEED_FACTOR = 1;
+#endif
 
 // Where each hand is set by hand before calibrating: top hands up, bottom
 // hands down, so each clock's pair forms one straight vertical line.
@@ -191,11 +205,11 @@ const float SPIN_MOVE[NUM_HANDS] = { 45, -45, 45, -45, 45, -45, 45, -45, 45, -45
 // ================= TIMING =================
 // Homing and calibration must use the same speed, or the sensor triggers at a
 // slightly different point and the stored calibration no longer matches.
-const unsigned int STEP_DELAY_US = 200 / MICROSTEP_SCALE;  // homing + calibration - quietest speed (smaller = faster)
+const unsigned int STEP_DELAY_US = 200 / SPEED_FACTOR;  // homing + calibration - quietest speed (smaller = faster)
 const unsigned long TICK_US = STEP_DELAY_US * 2UL;
 
-const unsigned int PATTERN_STEP_DELAY_US = 200 / MICROSTEP_SCALE;  // shapes, jog and test
-const unsigned int SPIN_STEP_DELAY_US = 300 / MICROSTEP_SCALE;     // the running pattern (p) - bigger = slower
+const unsigned int PATTERN_STEP_DELAY_US = 200 / SPEED_FACTOR;  // shapes, jog and test
+const unsigned int SPIN_STEP_DELAY_US = 300 / SPEED_FACTOR;     // the running pattern (p) - bigger = slower
 const unsigned long PATTERN_TICK_US = PATTERN_STEP_DELAY_US * 2UL;
 
 const long HOME_MAX_STEPS = STEPS_PER_REV * 2;  // give up after 2 turns
@@ -307,12 +321,103 @@ void printHand(int m) {
   Serial.print(isTopHand(m) ? ", top)" : ", bottom)");
 }
 
+// ================= FITTED CLOCKS =================
+// Which of this Mega's 12 clocks are fitted, so h, c, v, x, s, t and w can be
+// used while the board is only partly built. Set with e; saved in EEPROM (after
+// the calibration) so it survives power-off and re-uploading. Unfitted clocks
+// are skipped by homing and calibration (their stored calibration is kept) and
+// their sensors are ignored. Shapes still pulse their pins (harmless).
+const uint16_t ALL_CLOCKS = (1u << NUM_PAIRS) - 1;
+uint16_t fittedMask = ALL_CLOCKS;  // bit p = clock p+1 of this Mega
+const int FITTED_EEPROM_ADDR = 200;  // the calibration uses the first 100 bytes
+const uint32_t FITTED_MAGIC = 0xF1770001;
+struct FittedData {
+  uint32_t magic;
+  uint16_t mask;
+};
+
+inline bool clockFitted(int p) {
+  return fittedMask & (1u << p);
+}
+inline bool handFitted(int m) {
+  return clockFitted(m / 2);
+}
+
+void loadFitted() {
+  FittedData d;
+  EEPROM.get(FITTED_EEPROM_ADDR, d);
+  fittedMask = (d.magic == FITTED_MAGIC && (d.mask & ALL_CLOCKS)) ? (d.mask & ALL_CLOCKS) : ALL_CLOCKS;
+}
+
+void saveFitted() {
+  FittedData d;
+  d.magic = FITTED_MAGIC;
+  d.mask = fittedMask;
+  EEPROM.put(FITTED_EEPROM_ADDR, d);
+}
+
+void printFitted() {
+  Serial.print(F("Fitted clocks:"));
+  if (fittedMask == ALL_CLOCKS) {
+    Serial.println(F(" all 12"));
+    return;
+  }
+  for (int p = 0; p < NUM_PAIRS; p++) {
+    if (!clockFitted(p)) continue;
+    Serial.print(' ');
+    Serial.print(p + 1 + CLOCK_BASE);
+  }
+  Serial.println(F("   (the others are skipped - e all to use every clock)"));
+}
+
+// e            show the fitted clocks
+// e 1 3 4      only these clocks are fitted (display numbers; Mega 2 also takes 1-12)
+// e all        every clock fitted
+void fittedCommand(String args) {
+  args.replace(',', ' ');
+  args.trim();
+  if (args.length() == 0) {
+    printFitted();
+    return;
+  }
+  if (args == "all") {
+    fittedMask = ALL_CLOCKS;
+  } else {
+    uint16_t mask = 0;
+    while (args.length()) {
+      int sp = args.indexOf(' ');
+      String tok = sp < 0 ? args : args.substring(0, sp);
+      args = sp < 0 ? String() : args.substring(sp + 1);
+      args.trim();
+      int clk = tok.toInt();
+      if (CLOCK_BASE && clk > CLOCK_BASE) clk -= CLOCK_BASE;
+      if (clk < 1 || clk > NUM_PAIRS) {
+        Serial.print(F("Clock "));
+        Serial.print(tok);
+        Serial.println(F(" is not on this Mega - ignored"));
+        continue;
+      }
+      mask |= 1u << (clk - 1);
+    }
+    if (!mask) {
+      Serial.println(BOARD_ID == 1 ? F("Usage: e <clocks 1-12> or e all - nothing changed")
+                                   : F("Usage: e <clocks 13-24> or e all - nothing changed"));
+      return;
+    }
+    fittedMask = mask;
+  }
+  saveFitted();
+  printFitted();
+  homed = false;  // a newly fitted clock's position isn't known yet
+  Serial.println(F("Saved. Type h to home (or c to calibrate the new clocks)."));
+}
+
 // ================= CALIBRATION STORAGE (EEPROM) =================
 // Angle each hand moves past its sensor trigger point to end up pointing up.
 float homeDegrees[NUM_HANDS];
 bool calibrated = false;
 
-const uint32_t CAL_MAGIC = 0xC10C2401;  // changes if the stored layout changes
+const uint32_t CAL_MAGIC = 0xC10C2402;  // changes if the stored layout changes (02: re-cal at 8x, 2026-12-06)
 struct CalData {
   uint32_t magic;
   float homeDegrees[NUM_HANDS];
@@ -342,7 +447,9 @@ void printCalibration() {
   for (int m = 0; m < NUM_HANDS; m++) {
     printHand(m);
     Serial.print(": ");
-    Serial.println(homeDegrees[m], 2);
+    Serial.print(homeDegrees[m], 2);
+    if (!handFitted(m)) Serial.print(F("   (clock not fitted)"));
+    Serial.println();
   }
 }
 
@@ -483,7 +590,7 @@ bool runAllPairs(PairState firstState) {
     triggerAt[m] = -1;
   }
   delayMicroseconds(10);
-  for (int p = 0; p < NUM_PAIRS; p++) nextState(p, firstState);
+  for (int p = 0; p < NUM_PAIRS; p++) nextState(p, clockFitted(p) ? firstState : S_DONE);  // unfitted = done
 
   unsigned long lastTick = micros();
   while (true) {
@@ -517,6 +624,7 @@ void printHomingCheck(const long startPos[]) {
   Serial.println("Hand  Clock  Expected  Actual   Diff");
   int bad = 0;
   for (int m = 0; m < NUM_HANDS; m++) {
+    if (!handFitted(m)) continue;
     long expected = (STEPS_PER_REV - degreesToSteps(homeDegrees[m])) % STEPS_PER_REV;
     Serial.print(m + 1 + HAND_BASE < 10 ? "  " : " ");
     Serial.print(m + 1 + HAND_BASE);
@@ -553,6 +661,7 @@ bool homeAll() {
     return false;
   }
   Serial.println("Homing all hands...");
+  if (fittedMask != ALL_CLOCKS) printFitted();
   bool wasHomed = homed;
   long startPos[NUM_HANDS];
   for (int m = 0; m < NUM_HANDS; m++) startPos[m] = handPos[m];
@@ -572,6 +681,7 @@ bool homeAll() {
 // Top hands must be pointing up and bottom hands down before calling this.
 bool calibrateAll() {
   Serial.println("Calibrating - top hands up, bottom hands down...");
+  if (fittedMask != ALL_CLOCKS) printFitted();
   bool ok = runAllPairs(C_LEAVE_A);
 
   if (!ok) {
@@ -583,6 +693,7 @@ bool calibrateAll() {
   // The trigger is calSteps CW from the start position, so the angle past the
   // trigger that brings the hand to up (0°) is 360 - start - trigger
   for (int m = 0; m < NUM_HANDS; m++) {
+    if (!handFitted(m)) continue;  // keep its old calibration
     float start = isTopHand(m) ? CAL_START_TOP : CAL_START_BOTTOM;
     long homeSteps = (2 * STEPS_PER_REV - degreesToSteps(start) - calSteps[m]) % STEPS_PER_REV;
     homeDegrees[m] = homeSteps * 360.0 / STEPS_PER_REV;
@@ -742,7 +853,8 @@ void testHands(int only) {
   if (only >= 0) {
     testHand(only);
   } else {
-    for (int m = 0; m < NUM_HANDS; m++) testHand(m);
+    for (int m = 0; m < NUM_HANDS; m++)
+      if (handFitted(m)) testHand(m);
   }
   Serial.println("Hand test done");
 }
@@ -756,7 +868,7 @@ void testHands(int only) {
 // Needs no homing or calibration. Send any key to stop early.
 // Speed for the w, v and x tests. Faster than homing so the tests are quick; change it while
 // running with "r <us>" to find the quietest speed (not saved).
-unsigned int testStepDelayUs = 50 / MICROSTEP_SCALE;  // smaller = faster
+unsigned int testStepDelayUs = 50 / SPEED_FACTOR;  // smaller = faster
 #define WIRING_CHECK_TICK_US (testStepDelayUs * 2UL)
 const unsigned long WIRING_CHECK_PAUSE_MS = 400;       // gap between hands
 const long WIRING_SAMPLE_STEPS = STEPS_PER_REV / 360;  // read the sensor every 1°
@@ -801,6 +913,7 @@ bool wiringCheck(int first, float degrees) {  // false if stopped by a key
   bool stopped = false;
   for (int m = first; m < NUM_HANDS && !stopped; m++) {
     int p = m / 2;
+    if (!handFitted(m)) continue;
     printHand(m);
     Serial.print("  STEP pin ");
     Serial.print(STEP_PINS[m]);
@@ -956,6 +1069,7 @@ void sensorSweep() {
   Serial.println();
   Serial.println("Clock  Pin   Min    Top max  Bottom max");
   for (int p = 0; p < NUM_PAIRS; p++) {
+    if (!clockFitted(p)) continue;
     Serial.print(p + 1 + CLOCK_BASE < 10 ? "  " : " ");
     Serial.print(p + 1 + CLOCK_BASE);
     Serial.print("    A");
@@ -979,6 +1093,7 @@ void sensorSweep() {
   Serial.println(homed ? "Angles where each sensor fired (0 = up, hand tip angle):"
                        : "Angles where each sensor fired (not homed - angles only relative):");
   for (int p = 0; p < NUM_PAIRS; p++) {
+    if (!clockFitted(p)) continue;
     for (int layer = 0; layer < 2; layer++) {
       int m = p * 2 + layer;
       Serial.print("Clock ");
@@ -1102,7 +1217,7 @@ void crosstalkTest() {
 
   bool startDet[NUM_PAIRS];
   for (int p = 0; p < NUM_PAIRS; p++) {
-    startDet[p] = sensorDetected(p);
+    startDet[p] = clockFitted(p) && sensorDetected(p);  // unfitted sensors float - ignored
     if (startDet[p]) {
       Serial.print("Clock ");
       Serial.print(p + 1 + CLOCK_BASE);
@@ -1115,6 +1230,7 @@ void crosstalkTest() {
   int problems = 0;
   unsigned long startMs = millis();
   for (int m = 0; m < NUM_HANDS; m++) {
+    if (!handFitted(m)) continue;
     int own = m / 2;
     bool ownSeen = false, ownCleared = false;
     bool other[NUM_PAIRS] = { false };
@@ -1138,6 +1254,7 @@ void crosstalkTest() {
         if (v > ownMax) ownMax = v;
       }
       for (int p = 0; p < NUM_PAIRS; p++) {
+        if (!clockFitted(p)) continue;
         if (!sensorDetected(p)) {
           if (p == own) ownCleared = true;
           continue;
@@ -1187,6 +1304,7 @@ void crosstalkTest() {
 // Full turns, so the hands end where they started (homing is kept).
 const int SENSOR_TEST_PRINT_DEG = 5;
 const float SENSOR_TEST_THRESHOLD_V = 3.0;  // a hand needs to read above this
+const int SENSOR_TEST_GAP_DEG = 10;  // clear for at least this long before a detection counts as a new place
 
 bool sensorTestKey() {  // true (and the key is thrown away) if a key was sent
   if (!Serial.available()) return false;
@@ -1247,6 +1365,7 @@ bool sensorTestHand(int m) {
 
   float lo = 99, hi = 0;
   int firstOn = -1, lastOn = -1, zones = 0;
+  int clearRun = 0;  // degrees clear since the last detection
   bool everClear = false, lastDet = false;
   long s[NUM_HANDS] = { 0 };
   bool stopped = false;
@@ -1262,10 +1381,12 @@ bool sensorTestHand(int m) {
     if (!det) everClear = true;
     int angle = homed ? (int)(handPos[m] * 360L / STEPS_PER_REV) : deg % 360;
     if (det) {
-      if (!lastDet) zones++;
+      // flicker at the sensor's edge is not a new place
+      if (zones == 0 || clearRun >= SENSOR_TEST_GAP_DEG) zones++;
+      clearRun = 0;
       if (firstOn < 0) firstOn = angle;
       lastOn = angle;
-    }
+    } else clearRun++;
 
     if (deg % SENSOR_TEST_PRINT_DEG == 0 || det != lastDet) {
       Serial.print(angle < 10 ? F("    ") : angle < 100 ? F("   ") : F("  "));
@@ -1321,7 +1442,7 @@ void sensorTestClock(int p) {
 void printDetectedList() {
   bool any = false;
   for (int p = 0; p < NUM_PAIRS; p++) {
-    if (!sensorDetected(p)) continue;
+    if (!clockFitted(p) || !sensorDetected(p)) continue;
     Serial.print("  ");
     Serial.print(p + 1 + CLOCK_BASE);
     Serial.print("(");
@@ -1344,6 +1465,7 @@ void monitorSensors() {
 
   while (!Serial.available()) {
     for (int p = 0; p < NUM_PAIRS; p++) {
+      if (!clockFitted(p)) continue;
       bool det = sensorDetected(p);
       if (det == last[p]) continue;
       last[p] = det;
@@ -1580,10 +1702,16 @@ void handleCommand(String line) {
           else Serial.println(BOARD_ID == 1 ? F("Usage: i <clock 1-12> (add 0 for live voltage)") : F("Usage: i <clock 13-24> (add 0 for live voltage)"));
           break;
         }
+        if (!clockFitted(clk - 1)) Serial.println(F("(this clock is marked not fitted - see e)"));
         if (space > 0 && value == 0) sensorTestLive(clk - 1);
         else sensorTestClock(clk - 1);
         break;
       }
+
+    case 'e':
+      paused = true;
+      fittedCommand(args);
+      break;
 
     case 'j':
       paused = true;
@@ -1643,7 +1771,7 @@ void handleCommand(String line) {
       break;
 
     default:
-      Serial.println("Commands: h c d n j w v x r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
+      Serial.println("Commands: h c d n j w v x i e r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
   }
 }
 
@@ -1664,12 +1792,14 @@ void setup() {
   disableSteppers();  // motors off until a run starts
   setupPins();
 
-  Serial.begin(9600);
+  Serial.begin(115200);  // fast, so printing while hands move doesn't stall them
   Serial.setTimeout(100);
   delay(500);
   Serial.println(BOARD_ID == 1 ? "=== MEGA 1 - top half, hands 1-24 ===" : "=== MEGA 2 - bottom half, hands 25-48 ===");
 
   loadCalibration();
+  loadFitted();
+  if (fittedMask != ALL_CLOCKS) printFitted();
   if (!calibrated) {
     Serial.println("Not calibrated yet. Type f to free the motors (or use j to jog),");
     Serial.println("set top (odd) hands UP and bottom (even) hands DOWN, then type c.");
