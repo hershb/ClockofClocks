@@ -32,6 +32,7 @@
 //   i 3          one-clock sensor test: clock 3's top hand turns once, then its bottom
 //                hand, showing the sensor voltage every 5° as a bar, then a summary
 //   i 3 0        live sensor voltage for clock 3, motors still (wave paper in front)
+//   g            staggered steps on/off (noise test - this Mega only, not saved)
 //   e            show which clocks are fitted (h c v x s t w skip the rest)
 //   e 1 3        only clocks 1 and 3 are fitted - saved in EEPROM; e all = every clock.
 //                Clock numbers are the display's (13-24 on Mega 2); set each Mega on its own USB
@@ -61,6 +62,32 @@
 
 #include <EEPROM.h>
 #include <Wire.h>
+
+// ================= SERIAL MONITOR ON/OFF =================
+// 1 = normal: commands and all the diagnostics over USB (115200 baud).
+// 0 = no Serial Monitor: nothing is printed and USB commands are ignored, so no
+//     time is spent printing. All the diagnostic code stays in the sketch - set
+//     back to 1 to use it. The clock still homes at power-up (once calibrated) and
+//     takes digits/commands from the ESP32 (Mega 1) and from Mega 1 (Mega 2).
+#define SERIAL_MONITOR 1
+
+#if !SERIAL_MONITOR
+// Stands in for Serial: every call does nothing and is compiled away.
+struct NoSerial {
+  void begin(unsigned long) {}
+  void setTimeout(unsigned long) {}
+  int available() { return 0; }
+  int read() { return -1; }
+  String readStringUntil(char) { return String(); }
+  size_t println() { return 0; }
+  template <typename T> size_t print(const T &) { return 0; }
+  template <typename T> size_t print(const T &, int) { return 0; }
+  template <typename T> size_t println(const T &) { return 0; }
+  template <typename T> size_t println(const T &, int) { return 0; }
+};
+NoSerial noSerial;
+#define Serial noSerial
+#endif
 
 // ================= PINS =================
 // ================= BOARD =================
@@ -214,11 +241,27 @@ const float SPIN_MOVE[NUM_HANDS]   = { 45,-45,  45,-45,  45,-45,  45,-45,  45,-4
 // ================= TIMING =================
 // Homing and calibration must use the same speed, or the sensor triggers at a
 // slightly different point and the stored calibration no longer matches.
-const unsigned int STEP_DELAY_US = 200 / SPEED_FACTOR;           // homing + calibration - quietest speed (smaller = faster)
+#if PCB_REV3
+// ONE speed for everything on rev 3 (homing, calibration, shapes, digits, pattern and
+// the starting r). 2026-12-09: the motors resonate and grind around r 90 (hand 43:
+// 90 grinds, 108 quiet), so keep clear of that band. Changing it changes homing,
+// so type c after uploading.
+const unsigned int REV3_SPEED_US = 108;  // us per half-step (= r value); bigger = slower
+const unsigned int STEP_DELAY_US = REV3_SPEED_US;          // homing + calibration (smaller = faster)
+#else
+const unsigned int STEP_DELAY_US = 200 / SPEED_FACTOR;  // homing + calibration - quietest speed (smaller = faster)
+#endif
 const unsigned long TICK_US = STEP_DELAY_US * 2UL;
 
-const unsigned int PATTERN_STEP_DELAY_US = 200 / SPEED_FACTOR;   // shapes, jog and test
-const unsigned int SPIN_STEP_DELAY_US = 300 / SPEED_FACTOR;      // the running pattern (p) - bigger = slower
+#if PCB_REV3
+const unsigned int PATTERN_STEP_DELAY_US = REV3_SPEED_US;  // shapes, digits and jog
+// 2026-12-09: the running pattern (p, and the pattern in m) has its own, slower speed -
+// 108 looked too fast and was noisy there. 180 = 4.1 s per turn, quietest (Hersh, r 180).
+const unsigned int SPIN_STEP_DELAY_US = 180;  // bigger = slower; try it first with r 150 + w
+#else
+const unsigned int PATTERN_STEP_DELAY_US = 200 / SPEED_FACTOR;  // shapes, jog and test
+const unsigned int SPIN_STEP_DELAY_US = 300 / SPEED_FACTOR;     // the running pattern (p) - bigger = slower
+#endif
 const unsigned long PATTERN_TICK_US = PATTERN_STEP_DELAY_US * 2UL;
 
 const long HOME_MAX_STEPS = STEPS_PER_REV * 2;   // give up after 2 turns
@@ -704,9 +747,18 @@ bool calibrateAll() {
 }
 
 // ================= MOVING =================
-// Moves each hand by its own number of steps (+ = CW, - = CCW). All hands
-// start and finish together: the longest move runs at full speed and the
-// rest are spread evenly across the same time.
+// Moves each hand by its own number of steps (+ = CW, - = CCW).
+// FINISH_TOGETHER false (2026-12-09): every hand moves at the SAME speed and
+// stops when it gets there, so short moves finish early. Slowing short moves
+// down so all hands finish together put hands into the motors' noisy speed band.
+// true = the old way: the longest move at full speed, the rest spread out.
+const bool FINISH_TOGETHER = false;
+
+// g toggles this (not saved, each Mega on its own USB). 2026-12-09: each hand is
+// quiet alone but all together make a steady noise. Normally every hand steps at
+// the same instant, so their sounds add up in step; staggered spreads the step
+// pulses across the tick so they don't line up.
+bool staggerSteps = false;
 void moveSteps(const long signedSteps[]) {
   moveStepsAt(signedSteps, PATTERN_TICK_US);
 }
@@ -729,23 +781,58 @@ void moveStepsAt(const long signedSteps[], unsigned long tickUs) {
   delayMicroseconds(10);
 
   unsigned long lastTick = micros();
+  unsigned long startUs = lastTick;
   for (long i = 0; i < total; i++) {
     while (micros() - lastTick < tickUs) {}
     lastTick = micros();
 
     bool stepped[NUM_HANDS];
     for (int m = 0; m < NUM_HANDS; m++) {
-      acc[m] += steps[m];
-      stepped[m] = acc[m] >= total;
-      if (stepped[m]) {
-        acc[m] -= total;
-        stepHigh(m);
+      if (FINISH_TOGETHER) {
+        acc[m] += steps[m];
+        stepped[m] = acc[m] >= total;
+        if (stepped[m]) acc[m] -= total;
+      } else {
+        stepped[m] = i < steps[m];  // full speed until this hand is there
       }
     }
-    delayMicroseconds(3);
-    for (int m = 0; m < NUM_HANDS; m++) {
-      if (stepped[m]) stepLow(m);
+    if (staggerSteps) {
+      // one hand after another, spread over about 3/4 of the tick
+      unsigned int gap = tickUs * 3 / 4 / NUM_HANDS;
+      gap = gap > 6 ? gap - 6 : 0;  // allow for the loop's own time
+      for (int m = 0; m < NUM_HANDS; m++) {
+        if (stepped[m]) {
+          stepHigh(m);
+          delayMicroseconds(2);
+          stepLow(m);
+        }
+        delayMicroseconds(gap);  // also when not stepping, so each hand keeps its slot
+      }
+    } else {
+      for (int m = 0; m < NUM_HANDS; m++)
+        if (stepped[m]) stepHigh(m);
+      delayMicroseconds(3);
+      for (int m = 0; m < NUM_HANDS; m++)
+        if (stepped[m]) stepLow(m);
     }
+  }
+
+  // Speed check (2026-12-09): if stepping all the hands takes longer than one tick,
+  // the move runs slower than asked. Only checked on longer moves.
+  unsigned long tookUs = micros() - startUs;
+  unsigned long expectUs = (unsigned long)total * tickUs;
+  if (total >= 100 && tookUs > expectUs + expectUs / 20) {
+    Serial.print("Speed warning: ");
+    Serial.print(total);
+    Serial.print(" steps took ");
+    Serial.print(tookUs / 1000);
+    Serial.print(" ms, should be ");
+    Serial.print(expectUs / 1000);
+    Serial.print(" ms (");
+    Serial.print((float)tookUs / total / 2.0, 1);
+    Serial.print(" us per half-step actual, ");
+    Serial.print(tickUs / 2);
+    Serial.println(" asked) - the Mega can't keep up");
   }
 
   if (!HOLD_POSITION) disableSteppers();
@@ -856,7 +943,13 @@ void testHands(int only) {
 // Needs no homing or calibration. Send any key to stop early.
 // Speed for the w, v and x tests. Faster than homing so the tests are quick; change it while
 // running with "r <us>" to find the quietest speed (not saved).
-unsigned int testStepDelayUs = 50 / SPEED_FACTOR;                 // smaller = faster
+#if PCB_REV3
+// 2026-12-09: starts at REV3_SPEED_US, the same as homing and patterns. r is NOT passed on to
+// Mega 2 - set it on each Mega's own USB (w on Mega 1 hands 25-48 to Mega 2).
+unsigned int testStepDelayUs = REV3_SPEED_US;  // smaller = faster
+#else
+unsigned int testStepDelayUs = 50 / SPEED_FACTOR;  // smaller = faster
+#endif
 #define WIRING_CHECK_TICK_US (testStepDelayUs * 2UL)
 const unsigned long WIRING_CHECK_PAUSE_MS = 400;       // gap between hands
 const long WIRING_SAMPLE_STEPS = STEPS_PER_REV / 360;  // read the sensor every 1°
@@ -910,17 +1003,45 @@ bool wiringCheck(int first, float degrees) {   // false if stopped by a key
     Serial.print("  sensor A");
     Serial.println(SENSOR_PINS[p] - A0);
 
-    // Move in 1° pieces, reading this clock's sensor after each one
+    // Turn in one smooth move at the r speed, reading this clock's sensor every 1°
+    // on the way. (2026-12-09: it used to stop every 1°, so r hardly changed the speed
+    // and the hand jerked along - about 3.1 s per turn whatever r was set to.)
     long total = degreesToSteps(fabs(degrees));
-    long s[NUM_HANDS] = { 0 };
-    for (long done = 0; done < total; done += WIRING_SAMPLE_STEPS) {
-      s[m] = min(WIRING_SAMPLE_STEPS, total - done) * (degrees < 0 ? -1 : 1);
-      moveStepsAt(s, WIRING_CHECK_TICK_US);
-
-      float v = readSensorVolts(p);
-      if (v < sensorMin[p]) sensorMin[p] = v;
-      if (v > sensorMax[p]) sensorMax[p] = v;
+    bool cw = degrees >= 0;
+    unsigned long tickUs = WIRING_CHECK_TICK_US;
+    setDirection(m, cw);
+    enableSteppers();
+    delayMicroseconds(10);
+    long done = 0;
+    unsigned long startUs = micros();
+    unsigned long lastTick = startUs;
+    while (done < total) {
+      while (micros() - lastTick < tickUs) {}
+      lastTick = micros();
+      stepHigh(m);
+      delayMicroseconds(3);
+      stepLow(m);
+      done++;
+      if (done % WIRING_SAMPLE_STEPS == 0) {
+        float v = readSensorVolts(p);
+        if (v < sensorMin[p]) sensorMin[p] = v;
+        if (v > sensorMax[p]) sensorMax[p] = v;
+        if (Serial.available()) break;  // a key stops it mid-turn (handled below)
+      }
     }
+    unsigned long tookUs = micros() - startUs;
+    long moved = cw ? done : -done;
+    handPos[m] = ((handPos[m] + moved) % STEPS_PER_REV + STEPS_PER_REV) % STEPS_PER_REV;
+    // Speed check: actual time vs what r asks for
+    Serial.print("    took ");
+    Serial.print(tookUs / 1000);
+    Serial.print(" ms (r ");
+    Serial.print(testStepDelayUs);
+    Serial.print(" should take ");
+    Serial.print(done * tickUs / 1000);
+    Serial.print(" ms; ");
+    Serial.print(done ? (float)tookUs / done / 2.0 : 0, 1);
+    Serial.println(" us per half-step actual)");
 
     unsigned long start = millis();
     while (millis() - start < WIRING_CHECK_PAUSE_MS) {
@@ -938,7 +1059,7 @@ bool wiringCheck(int first, float degrees) {   // false if stopped by a key
 }
 
 // ================= LINK BETWEEN THE MEGAS =================
-// Mega 1: one pulse on LINK_PIN, (1000 + degrees) ms long, tells Mega 2 to
+// Mega 1: one pulse on LINK_PIN, 300 + (degrees/45 + 16) x 30 ms long, tells Mega 2 to
 // run its wiring check (hands 25-48) with that many degrees.
 void sendLinkPulse(unsigned long ms) {
   digitalWrite(LINK_PIN, HIGH);
@@ -953,11 +1074,17 @@ void signalMega2Digit(int d) {
 
 void signalMega2(float degrees) {
   if (BOARD_ID != 1) return;
-  long d = constrain((long)(degrees + (degrees < 0 ? -0.5 : 0.5)), -720L, 720L);
+  // 2026-12-09: the angle goes in 45 deg units, 30 ms apart (300-1260 ms). It used to be
+  // 1000 + degrees ms, but the two Megas' clocks differ by ~0.7%, so a 1360 ms pulse
+  // arrived as 1370 and Mega 2 turned 370 deg. Now a ~1% clock difference is harmless.
+  long units = constrain(lround(degrees / 45.0), -16L, 16L);
   Serial.print("Telling Mega 2 to continue with hands 25-48 (");
-  Serial.print(d);
-  Serial.println(" deg) - see Mega 2's Serial Monitor");
-  sendLinkPulse(1000 + d);
+  Serial.print(units * 45);
+  Serial.print(" deg");
+  if (fabs(degrees - units * 45) > 0.5) Serial.print(" - Mega 2 only takes multiples of 45");
+  Serial.println(") - see Mega 2's Serial Monitor");
+  if (units == 0) return;
+  sendLinkPulse(300 + (units + 16) * 30UL);
 }
 
 // Mega 2: pin 18 is an interrupt pin, so the pulse from Mega 1 is timed in
@@ -990,11 +1117,13 @@ void checkLink() {
       Serial.println(d);
       handleCommand(String((char)('0' + d)));   // same as typing it: also stops a running pattern
     }
-    else if (ms >= 250 && ms <= 1750 && ms != 1000) {
-      float degrees = ms - 1000;
+    else if (ms >= 285 && ms < 1275 && (ms - 285) / 30 != 16) {  // w: 45 deg units (see signalMega2)
+      float degrees = ((ms - 285) / 30 - 16) * 45.0;
       Serial.print("Mega 1 says: wiring check on hands 25-48, ");
       Serial.print(degrees, 0);
-      Serial.println(" deg");
+      Serial.print(" deg (pulse ");
+      Serial.print(ms);
+      Serial.println(" ms)");
       homed = false;                // positions no longer known (pattern stays off until h)
       wiringCheck(0, degrees);
     }
@@ -1648,6 +1777,12 @@ void handleCommand(String line) {
         break;
       }
 
+        case 'g':
+      staggerSteps = !staggerSteps;
+      Serial.println(staggerSteps ? F("Staggered steps ON - hands step one after another (this Mega only)")
+                                  : F("Staggered steps OFF - all hands step together"));
+      break;
+
     case 'e':
       paused = true;
       fittedCommand(args);
@@ -1699,7 +1834,7 @@ void handleCommand(String line) {
       break;
 
     default:
-      Serial.println("Commands: h c d n j w v x i e r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
+      Serial.println("Commands: h c d n j w v x i e g r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
   }
 }
 

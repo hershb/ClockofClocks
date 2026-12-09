@@ -15,7 +15,7 @@
 //   u / n      show minute UNITS (normal) / minute TENS (test: changes every 10 min,
 //              simulates the second board)
 //
-// Wiring: SDA 21, SCL 22 -> BSS138 level shifter -> Mega 1 pins 20 (SDA), 21 (SCL),
+// Wiring: SDA 21 GRAY, SCL 22 PURPLE -> BSS138 level shifter -> Mega 1 pins 20 (SDA), 21 (SCL),
 //         plus GND. Colon LED: LED_PIN -> 330 ohm -> LED -> GND.
 
 #include <WiFi.h>
