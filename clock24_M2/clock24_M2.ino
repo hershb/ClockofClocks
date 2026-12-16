@@ -33,6 +33,8 @@
 //                hand, showing the sensor voltage every 5° as a bar, then a summary
 //   i 3 0        live sensor voltage for clock 3, motors still (wave paper in front)
 //   g            staggered steps on/off (noise test - this Mega only, not saved)
+//   l            this board's position (Mega 1): l 1-4 = hour tens, hour units,
+//                minute tens, minute units - sets its I2C address 0x13-0x10, saved
 //   e            show which clocks are fitted (h c v x s t w skip the rest)
 //   e 1 3        only clocks 1 and 3 are fitted - saved in EEPROM; e all = every clock.
 //                Clock numbers are the display's (13-24 on Mega 2); set each Mega on its own USB
@@ -83,10 +85,87 @@ struct NoSerial {
   template <typename T> size_t print(const T &) { return 0; }
   template <typename T> size_t print(const T &, int) { return 0; }
   template <typename T> size_t println(const T &) { return 0; }
-  template <typename T> size_t println(const T &, int) { return 0; }
+    template <typename T> size_t println(const T &, int) { return 0; }
+  void remoteLine(const char *, uint8_t) {}
+  uint8_t outRead(uint8_t *, uint8_t) { return 0; }
 };
 NoSerial noSerial;
 #define Serial noSerial
+#else
+// Serial that also works over I2C (2026-12-16), so a Mega 1 with no USB can be used
+// from the ESP32's Serial Monitor (its @ command). A command line from the ESP32
+// ('T' message) arrives exactly as if typed in this Mega's Serial Monitor (so
+// "any key stops" works too), and everything printed also goes into a buffer the
+// ESP32 collects. The USB Serial Monitor works as before. Both Megas are on I2C.
+class RemoteSerial : public Stream {
+public:
+  void begin(unsigned long baud) { Serial.begin(baud); }
+  int available() { return Serial.available() + inCount; }
+  int read() {
+    if (Serial.available()) return Serial.read();
+    if (!inCount) return -1;
+    char c = inBuf[inPos++];
+    if (inPos >= inCount) {
+      inPos = 0;
+      inCount = 0;  // last: the I2C interrupt only fills the buffer when this is 0
+    }
+    return c;
+  }
+  int peek() {
+    if (Serial.available()) return Serial.peek();
+    return inCount ? inBuf[inPos] : -1;
+  }
+  void flush() { Serial.flush(); }
+  size_t write(uint8_t c) {
+    Serial.write(c);
+    outPush(c);
+    return 1;
+  }
+  size_t write(const uint8_t *b, size_t n) {
+    Serial.write(b, n);
+    for (size_t i = 0; i < n; i++) outPush(b[i]);
+    return n;
+  }
+  using Print::write;
+
+  // From the I2C interrupt: a command line from the ESP32 (dropped if the last
+  // one hasn't been read yet). Old unread output is thrown away, so the ESP32
+  // sees the answer to this command.
+  void remoteLine(const char *s, uint8_t n) {
+    if (inCount) return;
+    if (n > sizeof(inBuf) - 1) n = sizeof(inBuf) - 1;
+    memcpy(inBuf, s, n);
+    inBuf[n] = '\n';
+    inPos = 0;
+    outTail = outHead;
+    inCount = n + 1;
+  }
+  // From the I2C interrupt: up to max bytes of printed output for the ESP32
+  uint8_t outRead(uint8_t *dst, uint8_t max) {
+    uint8_t n = 0;
+    while (n < max && outTail != outHead) dst[n++] = outBuf[outTail++];
+    return n;
+  }
+  uint16_t lost = 0;  // output bytes dropped because the ESP32 wasn't collecting
+
+private:
+  volatile uint8_t inCount = 0;
+  uint8_t inPos = 0;
+  char inBuf[40];
+  volatile uint8_t outHead = 0, outTail = 0;  // 256-byte ring: uint8_t indexes wrap by themselves
+  uint8_t outBuf[256];
+  void outPush(uint8_t c) {
+    uint8_t next = outHead + 1;
+    if (next == outTail) {  // full - keep what's there, drop the new byte
+      lost++;
+      return;
+    }
+    outBuf[outHead] = c;
+    outHead = next;
+  }
+};
+RemoteSerial remoteSerial;
+#define Serial remoteSerial
 #endif
 
 // ================= PINS =================
@@ -105,10 +184,11 @@ const int CLOCK_BASE = (BOARD_ID - 1) * 12;   // added to every clock number pri
 const int LINK_PIN = 18;
 
 // I2C from the ESP32 (Mega pins 20 SDA / 21 SCL, through the level shifter).
-// Only Mega 1 listens; it passes everything on to Mega 2 over the link.
-// Messages:  'D', digit 0-9   -> show that digit (the minute units)
+// Mega 1 takes digits and commands and passes them on to Mega 2 over the link.
+// Both Megas take @ text lines (see RemoteSerial and BOARD POSITION).
+// Messages: 'D', digit 0-9 -> show that digit (this board's digit of the time)
 //            'C', letter      -> run that command, e.g. 'C','h' = home
-const uint8_t I2C_ADDRESS = 0x10;   // minute-units board
+// I2C address: 0x10-0x13 from the board position (l command, BOARD POSITION)
 volatile int i2cDigit = -1;         // waiting to be shown (set in the I2C interrupt)
 volatile char i2cCommand = 0;
 
@@ -456,6 +536,84 @@ void fittedCommand(String args) {
   printFitted();
   homed = false;  // a newly fitted clock's position isn't known yet
   Serial.println(F("Saved. Type h to home (or c to calibrate the new clocks)."));
+}
+
+// ================= BOARD POSITION =================
+// Which digit of the clock this board shows. It sets both Megas' I2C addresses, so
+// all four boards run the same sketch. Set it once with l on each board's Mega 1;
+// saved in EEPROM. Mega 1 tells its Mega 2 over the link at power-up and after l
+// (pulse 210/220/230/240 ms), and Mega 2 saves it too.
+//   Mega 1: 1 = hour tens 0x13, 2 = hour units 0x12, 3 = minute tens 0x11, 4 = minute units 0x10
+//   Mega 2: the same + 0x10 (0x23-0x20) - only for the ESP32's @ talk mode
+const int POSITION_EEPROM_ADDR = 220;  // after the fitted clocks (200-205)
+const uint32_t POSITION_MAGIC = 0xB0A2D001;
+struct PositionData {
+  uint32_t magic;
+  uint8_t pos;
+};
+uint8_t boardPosition = 4;  // not set yet = minute units (0x10), the first board's address
+const char *const POSITION_NAMES[5] = { "", "hour tens", "hour units", "minute tens", "minute units" };
+
+uint8_t i2cAddress() {
+  return (BOARD_ID == 1 ? 0x10 : 0x20) + (4 - boardPosition);
+}
+
+void loadPosition() {
+  PositionData d;
+  EEPROM.get(POSITION_EEPROM_ADDR, d);
+  boardPosition = (d.magic == POSITION_MAGIC && d.pos >= 1 && d.pos <= 4) ? d.pos : 4;
+}
+
+void printPosition() {
+  Serial.print(F("Board position "));
+  Serial.print(boardPosition);
+  Serial.print(F(" = "));
+  Serial.print(POSITION_NAMES[boardPosition]);
+  Serial.print(F(", I2C address 0x"));
+  Serial.println(i2cAddress(), HEX);
+}
+
+// Starts (or restarts) I2C on this Mega's address
+void startI2C() {
+  Wire.begin(i2cAddress());
+  Wire.onReceive(onI2CReceive);
+  Wire.onRequest(onI2CRequest);  // ESP32 collects printed output
+}
+
+// Saves a new position and answers on the new address straight away
+void setPosition(uint8_t p) {
+  boardPosition = p;
+  PositionData d;
+  d.magic = POSITION_MAGIC;
+  d.pos = boardPosition;
+  EEPROM.put(POSITION_EEPROM_ADDR, d);
+  startI2C();
+}
+
+// Mega 1: tells Mega 2 the position (Mega 2 decodes it in checkLink)
+void sendPositionToMega2() {
+  if (BOARD_ID == 1) sendLinkPulse(210 + (boardPosition - 1) * 10UL);
+}
+
+// l          show this board's position
+// l 3        this board is position 3 (minute tens) - saved, new address used at once
+void positionCommand(String args) {
+  args.trim();
+  if (args.length() == 0 || BOARD_ID != 1) {
+    printPosition();
+    if (BOARD_ID != 1) Serial.println(F("Mega 2 takes its position from Mega 1 - set it there with l"));
+    else Serial.println(F("l <1-4> to change: 1 hour tens, 2 hour units, 3 minute tens, 4 minute units"));
+    return;
+  }
+  int p = args.toInt();
+  if (p < 1 || p > 4) {
+    Serial.println(F("Usage: l <1-4>  (1 hour tens, 2 hour units, 3 minute tens, 4 minute units)"));
+    return;
+  }
+  setPosition(p);
+  sendPositionToMega2();
+  Serial.print(F("Saved (and sent to Mega 2). "));
+  printPosition();
 }
 
 // ================= CALIBRATION STORAGE (EEPROM) =================
@@ -1116,6 +1274,12 @@ void checkLink() {
       Serial.print("Mega 1 says: digit ");
       Serial.println(d);
       handleCommand(String((char)('0' + d)));   // same as typing it: also stops a running pattern
+    }
+    else if (ms >= 205 && ms < 245) {  // board position from Mega 1 (see BOARD POSITION)
+      uint8_t p = (ms - 205) / 10 + 1;
+      if (p != boardPosition) setPosition(p);
+      Serial.print(F("Mega 1 says: "));
+      printPosition();
     }
     else if (ms >= 285 && ms < 1275 && (ms - 285) / 30 != 16) {  // w: 45 deg units (see signalMega2)
       float degrees = ((ms - 285) / 30 - 16) * 45.0;
@@ -1783,6 +1947,10 @@ void handleCommand(String line) {
                                   : F("Staggered steps OFF - all hands step together"));
       break;
 
+        case 'l':
+      positionCommand(args);
+      break;
+
     case 'e':
       paused = true;
       fittedCommand(args);
@@ -1834,7 +2002,7 @@ void handleCommand(String line) {
       break;
 
     default:
-      Serial.println("Commands: h c d n j w v x i e g r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
+      Serial.println("Commands: h c d n j w v x i e g l r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
   }
 }
 
@@ -1843,7 +2011,8 @@ void setup() {
   pinMode(EN_PIN, INPUT_PULLUP);    // EN released (see EN_PIN)
   if (BOARD_ID == 1) { pinMode(LINK_PIN, OUTPUT); digitalWrite(LINK_PIN, LOW); }
   else { pinMode(LINK_PIN, INPUT); attachInterrupt(digitalPinToInterrupt(LINK_PIN), linkISR, CHANGE); }
-  if (BOARD_ID == 1) { Wire.begin(I2C_ADDRESS); Wire.onReceive(onI2CReceive); }
+  loadPosition();  // both Megas are on I2C (see BOARD POSITION)
+  startI2C();
   disableSteppers();                // motors off until a run starts
   setupPins();
 
@@ -1854,6 +2023,8 @@ void setup() {
 
   loadCalibration();
   loadFitted();
+  printPosition();
+  sendPositionToMega2();  // Mega 1 only
   if (fittedMask != ALL_CLOCKS) printFitted();
   if (!calibrated) {
     Serial.println("Not calibrated yet. Type f to free the motors (or use j to jog),");
@@ -1867,12 +2038,31 @@ void setup() {
 // ================= LOOP =================
 // I2C interrupt: just stores the message for checkI2C()
 void onI2CReceive(int count) {
-  if (count < 2) { while (Wire.available()) Wire.read(); return; }
+  if (count < 2) {
+    while (Wire.available()) Wire.read();
+    return;
+  }
   char type = Wire.read();
+  if (type == 'T') {  // a command line from the ESP32's @ mode (see RemoteSerial)
+    char buf[32];
+    uint8_t n = 0;
+    while (Wire.available() && n < sizeof(buf)) buf[n++] = Wire.read();
+    while (Wire.available()) Wire.read();
+    Serial.remoteLine(buf, n);
+    return;
+  }
   char value = Wire.read();
   while (Wire.available()) Wire.read();
   if (type == 'D' && value >= 0 && value <= 9) i2cDigit = value;
   else if (type == 'C') i2cCommand = value;
+}
+
+// I2C interrupt: the ESP32 collects printed output - 1 count byte, then up to 31 bytes
+void onI2CRequest() {
+  uint8_t buf[31];
+  uint8_t n = Serial.outRead(buf, sizeof(buf));
+  Wire.write(n);
+  if (n) Wire.write(buf, n);
 }
 
 // Acts on the last message from the ESP32 (outside the interrupt, as the
