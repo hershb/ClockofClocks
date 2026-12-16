@@ -178,11 +178,17 @@ const int BOARD_ID = 2;
 const int HAND_BASE  = (BOARD_ID - 1) * 24;   // added to every hand number printed
 const int CLOCK_BASE = (BOARD_ID - 1) * 12;   // added to every clock number printed
 // Link wire: Mega 1 pin 18 -> Mega 2 pin 18, plus a GND wire between the boards.
-// Mega 1 sends Mega 2 one HIGH pulse; its length says what to do:
+// The wire rests HIGH (Mega 2's pull-up) and Mega 1 sends Mega 2 one LOW pulse;
+// its length says what to do:
 //   20, 30 ... 110 ms   show digit 0 ... 9 (sent before Mega 1 moves, so both
 //                       halves draw together)
 //   130 h  140 f  150 u  160 b  170 c  180 p  190 o   (Mega 2 runs the same command)
-//   250 - 1750 ms       wiring check on hands 25-48, (length - 1000) degrees
+//   210 220 230 240 ms  board position 1-4 (see BOARD POSITION)
+//   300 - 1260 ms       wiring check on hands 25-48, in 45 deg units (see signalMega2)
+// 2026-12-16: was idle LOW / HIGH pulses, but while Mega 1 resets (e.g. plugging in
+// its USB) it lets go of the wire, which floated HIGH for ~1 s and Mega 2 read it
+// as w 25 360. Resting HIGH, a Mega 1 that lets go just leaves the wire idle.
+// Both Megas must run this version (old + new don't understand each other).
 const int LINK_PIN = 18;
 
 // I2C from the ESP32 (Mega pins 20 SDA / 21 SCL, through the level shifter).
@@ -1292,9 +1298,9 @@ bool wiringCheck(int first, float degrees) {   // false if stopped by a key
 // Mega 1: one pulse on LINK_PIN, 300 + (degrees/45 + 16) x 30 ms long, tells Mega 2 to
 // run its wiring check (hands 25-48) with that many degrees.
 void sendLinkPulse(unsigned long ms) {
-  digitalWrite(LINK_PIN, HIGH);
+  digitalWrite(LINK_PIN, LOW);   // the wire rests HIGH - a pulse is LOW
   delay(ms);
-  digitalWrite(LINK_PIN, LOW);
+  digitalWrite(LINK_PIN, HIGH);
 }
 
 void signalMega2Digit(int d) {
@@ -1320,12 +1326,18 @@ void signalMega2(float degrees) {
 // Mega 2: pin 18 is an interrupt pin, so the pulse from Mega 1 is timed in
 // the background - even while hands are moving - and acted on once the
 // current move has finished. Lengths that mean nothing (noise) are ignored.
-volatile unsigned long linkRiseUs = 0;
+volatile unsigned long linkFallUs = 0;  // when the current LOW pulse started
+volatile bool linkInPulse = false;      // a falling edge was seen (a rise without one is ignored)
 volatile long linkPendingMs = -1;     // length of the last pulse not yet acted on
 
 void linkISR() {
-  if (digitalRead(LINK_PIN) == HIGH) linkRiseUs = micros();
-  else linkPendingMs = (long)((micros() - linkRiseUs + 500UL) / 1000UL);
+  if (digitalRead(LINK_PIN) == LOW) {
+    linkFallUs = micros();
+    linkInPulse = true;
+  } else if (linkInPulse) {
+    linkInPulse = false;
+    linkPendingMs = (long)((micros() - linkFallUs + 500UL) / 1000UL);
+  }
 }
 
 void checkLink() {
@@ -2085,8 +2097,13 @@ void handleCommand(String line) {
 // ================= SETUP =================
 void setup() {
   pinMode(EN_PIN, INPUT_PULLUP);    // EN released (see EN_PIN)
-  if (BOARD_ID == 1) { pinMode(LINK_PIN, OUTPUT); digitalWrite(LINK_PIN, LOW); }
-  else { pinMode(LINK_PIN, INPUT); attachInterrupt(digitalPinToInterrupt(LINK_PIN), linkISR, CHANGE); }
+  if (BOARD_ID == 1) {
+    digitalWrite(LINK_PIN, HIGH);  // HIGH before OUTPUT, so the wire never dips LOW (= a pulse)
+    pinMode(LINK_PIN, OUTPUT);
+  } else {
+    pinMode(LINK_PIN, INPUT_PULLUP);  // rests HIGH, also while Mega 1 resets
+    attachInterrupt(digitalPinToInterrupt(LINK_PIN), linkISR, CHANGE);
+  }
   loadPosition();  // both Megas are on I2C (see BOARD POSITION)
   startI2C();
   disableSteppers();                // motors off until a run starts

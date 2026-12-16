@@ -51,6 +51,8 @@
 //               p 30        Pattern for 30 s, then back to the time.
 //   h [s]       h           Hourly pattern on/off - off at power-up, not saved.
 //               h 45        On, 45 s at every full hour (default 20 s).
+//               h m         TEST: on, every minute instead (h m 10 = 10 s each);
+//                           h m again = back to hourly, h = off.
 //   q [p] [d]   q           Show the speeds of both Megas of every board, labelled
 //                           [board.mega], e.g. [3.2] = board 3, Mega 2.
 //               q 220       Pattern speed 220 on every Mega.
@@ -267,7 +269,8 @@ bool patternMode = false;           // true = pattern running, time updates held
 unsigned long patternEndMs = 0;     // 0 = until p
 bool hourlyPattern = false;         // h: pattern on the hour (off at power-up)
 unsigned int hourlySeconds = 20;
-int lastHourlyHour = -1;
+int lastHourlyHour = -1;           // hour*60 + minute of the last one, so it runs once
+bool hourlyEveryMinute = false;     // h m: test - every minute instead of every hour
 int sentDigit[5] = { -1, -1, -1, -1, -1 };    // digit each board last accepted (-1 = send now)
 unsigned long lastTry[5] = { 0, 0, 0, 0, 0 };
 
@@ -319,7 +322,8 @@ void printTime() {
   strftime(buf, sizeof(buf), "%a %d %b %Y %H:%M:%S %Z", &t);
   Serial.println(buf);
   if (patternMode) Serial.println("  pattern running (time updates held)");
-  Serial.printf("  hourly pattern %s (%u s)\n", hourlyPattern ? "ON" : "off", hourlySeconds);
+  Serial.printf("  hourly pattern %s (%u s)%s\n", hourlyPattern ? "ON" : "off", hourlySeconds,
+                hourlyEveryMinute ? " - every minute (test)" : "");
   printBoards();
 }
 
@@ -330,9 +334,10 @@ void updateClock() {
   if (!getTime(t)) return;
   if (!timeValid) { timeValid = true; Serial.print("Time synced: "); printTime(); }
 
-  if (hourlyPattern && !patternMode && t.tm_min == 0 && t.tm_hour != lastHourlyHour) {
-    lastHourlyHour = t.tm_hour;
-    Serial.printf("%02d:00  hourly pattern\n", t.tm_hour);
+  int nowKey = t.tm_hour * 60 + t.tm_min;
+  if (hourlyPattern && !patternMode && (t.tm_min == 0 || hourlyEveryMinute) && nowKey != lastHourlyHour) {
+    lastHourlyHour = nowKey;
+    Serial.printf("%02d:%02d  %s pattern\n", t.tm_hour, t.tm_min, hourlyEveryMinute ? "every-minute (test)" : "hourly");
     startPattern(hourlySeconds);
   }
   if (patternMode) {
@@ -465,9 +470,17 @@ void handleLine(String line) {
   }
   else if (cmd == 'h') {
     int sec = arg.toInt();
-    if (sec > 0) { hourlySeconds = sec; hourlyPattern = true; }
+    if (arg.startsWith("m")) {      // h m [s]: test - every minute
+      hourlyEveryMinute = !hourlyEveryMinute;
+      sec = arg.substring(1).toInt();
+      if (sec > 0) hourlySeconds = sec;
+      if (hourlyEveryMinute) hourlyPattern = true;
+    }
+    else if (sec > 0) { hourlySeconds = sec; hourlyPattern = true; }
     else hourlyPattern = !hourlyPattern;
-    Serial.printf("Hourly pattern %s (%u s on the hour)\n", hourlyPattern ? "ON" : "off", hourlySeconds);
+    if (!hourlyPattern) hourlyEveryMinute = false;
+    Serial.printf("Hourly pattern %s (%u s %s)\n", hourlyPattern ? "ON" : "off", hourlySeconds,
+                  hourlyEveryMinute ? "EVERY MINUTE - test, h m again = hourly" : "on the hour");
   }
   else if (cmd == 'b') {
     int b = arg.toInt();
@@ -478,7 +491,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us], p [s], h [s], @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us], p [s], h [s], h m [s], @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
