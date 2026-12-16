@@ -34,6 +34,8 @@
 //   g            staggered steps on/off (noise test - this Mega only, not saved)
 //   l            this board's position (Mega 1): l 1-4 = hour tens, hour units,
 //                minute tens, minute units - sets its I2C address 0x13-0x10, saved
+//   q            pattern + digit speeds: q 180 = pattern, q 180 120 = pattern + digits,
+//                q d = defaults (saved; homing speed is fixed)
 //   e            show which clocks are fitted (h c v x s t w skip the rest)
 //   e 1 3        only clocks 1 and 3 are fitted - saved in EEPROM; e all = every clock.
 //                Clock numbers are the display's (13-24 on Mega 2); set each Mega on its own USB
@@ -189,7 +191,8 @@ const int LINK_PIN = 18;
 //            'C', letter      -> run that command, e.g. 'C','h' = home
 // I2C address: 0x10-0x13 from the board position (l command, BOARD POSITION)
 volatile int i2cDigit = -1;        // waiting to be shown (set in the I2C interrupt)
-volatile char i2cCommand = 0;
+volatile char i2cCommands[4];      // commands from the ESP32 waiting, oldest first (so o then p both arrive)
+volatile uint8_t i2cCmdHead = 0, i2cCmdTail = 0;
 
 // EN is ONE wire shared by all 48 drivers and BOTH Megas' pin 19. LOW = motors on.
 // So the two Megas never fight, neither ever drives it HIGH: "on" = drive LOW,
@@ -333,7 +336,10 @@ const unsigned int SPIN_STEP_DELAY_US = 180;  // bigger = slower; try it first w
 const unsigned int PATTERN_STEP_DELAY_US = 200 / SPEED_FACTOR;  // shapes, jog and test
 const unsigned int SPIN_STEP_DELAY_US = 300 / SPEED_FACTOR;     // the running pattern (p) - bigger = slower
 #endif
-const unsigned long PATTERN_TICK_US = PATTERN_STEP_DELAY_US * 2UL;
+// What's actually used - q changes these while running (see SPEEDS YOU CAN CHANGE)
+unsigned int patternSpeedUs = SPIN_STEP_DELAY_US;  // the running pattern
+unsigned int shapeSpeedUs = PATTERN_STEP_DELAY_US;  // digits, shapes, jog
+#define PATTERN_TICK_US (shapeSpeedUs * 2UL)
 
 const long HOME_MAX_STEPS = STEPS_PER_REV * 2;  // give up after 2 turns
 const long CLEAR_MARGIN = 100L * MICROSTEP_SCALE;                  // extra steps past the sensor when clearing
@@ -611,6 +617,72 @@ void positionCommand(String args) {
   sendPositionToMega2();
   Serial.print(F("Saved (and sent to Mega 2). "));
   printPosition();
+}
+
+// ================= SPEEDS YOU CAN CHANGE (q) =================
+// 2026-12-16: the pattern speed and the digit/shape speed can be changed while
+// running with q (the ESP32's q sends it to every Mega). Saved in EEPROM.
+// Homing and calibration stay at STEP_DELAY_US - calibration only holds at that speed.
+//   q              show both speeds
+//   q 180          pattern speed (us per half-step, bigger = slower)
+//   q 180 120      pattern speed, then digit/shape speed
+//   q d            back to the sketch's defaults
+const int SPEED_EEPROM_ADDR = 230;  // after the board position (220-224)
+const uint32_t SPEED_MAGIC = 0x5BEED001;
+struct SpeedData {
+  uint32_t magic;
+  uint16_t pattern;
+  uint16_t shape;
+};
+const unsigned int SPEED_MIN_US = 40, SPEED_MAX_US = 2000;
+
+void loadSpeeds() {
+  SpeedData d;
+  EEPROM.get(SPEED_EEPROM_ADDR, d);
+  if (d.magic != SPEED_MAGIC) return;  // never set - keep the defaults
+  if (d.pattern >= SPEED_MIN_US && d.pattern <= SPEED_MAX_US) patternSpeedUs = d.pattern;
+  if (d.shape >= SPEED_MIN_US && d.shape <= SPEED_MAX_US) shapeSpeedUs = d.shape;
+}
+
+void printSpeed(const __FlashStringHelper *name, unsigned int us) {
+  Serial.print(name);
+  Serial.print(us);
+  Serial.print(F(" us ("));
+  Serial.print(STEPS_PER_REV * 2.0 * us / 1e6, 1);
+  Serial.println(F(" s per turn)"));
+}
+
+void printSpeeds() {
+  printSpeed(F("Pattern speed: "), patternSpeedUs);
+  printSpeed(F("Digit/shape speed: "), shapeSpeedUs);
+  printSpeed(F("Homing speed (fixed): "), STEP_DELAY_US);
+}
+
+void speedCommand(String args) {
+  args.trim();
+  if (args.length()) {
+    if (args == "d") {
+      patternSpeedUs = SPIN_STEP_DELAY_US;
+      shapeSpeedUs = PATTERN_STEP_DELAY_US;
+    } else {
+      int sp = args.indexOf(' ');
+      long p = args.toInt();
+      long s = sp > 0 ? args.substring(sp + 1).toInt() : 0;
+      if (p < SPEED_MIN_US || p > SPEED_MAX_US || (sp > 0 && (s < SPEED_MIN_US || s > SPEED_MAX_US))) {
+        Serial.println(F("Usage: q <pattern us> [digit us]  (40-2000, bigger = slower), q d = defaults"));
+        return;
+      }
+      patternSpeedUs = p;
+      if (sp > 0) shapeSpeedUs = s;
+    }
+    SpeedData d;
+    d.magic = SPEED_MAGIC;
+    d.pattern = patternSpeedUs;
+    d.shape = shapeSpeedUs;
+    EEPROM.put(SPEED_EEPROM_ADDR, d);
+    Serial.print(F("Saved. "));
+  }
+  printSpeeds();
 }
 
 // ================= CALIBRATION STORAGE (EEPROM) =================
@@ -1060,7 +1132,7 @@ void moveHandsBy(const float moveDegrees[]) {
   for (int m = 0; m < NUM_HANDS; m++) {
     s[m] = degreesToSteps(fabs(moveDegrees[m])) * (moveDegrees[m] < 0 ? -1 : 1);
   }
-  moveStepsAt(s, SPIN_STEP_DELAY_US * 2UL);  // only the pattern uses this - at pattern speed
+  moveStepsAt(s, patternSpeedUs * 2UL);  // only the pattern uses this - at pattern speed
 }
 
 // Moves one hand by an angle. Works before homing, e.g. to line hands up for calibration.
@@ -1873,7 +1945,7 @@ void handleCommand(String line) {
   // On Mega 2, hand numbers 25-48 mean its local hands 1-24
   if (HAND_BASE && strchr("jntkw", c) && hand > HAND_BASE) hand -= HAND_BASE;
 
-  if (c != 'p') inPattern = false;  // other commands restart the pattern from the box
+  if (c != 'p' && c != 'q') inPattern = false;  // other commands restart the pattern from the box
 
   if (c >= '0' && c <= '9') {
     int d = c - '0';
@@ -2001,14 +2073,18 @@ void handleCommand(String line) {
         break;
       }
 
-        case 'g':
+    case 'g':
       staggerSteps = !staggerSteps;
       Serial.println(staggerSteps ? F("Staggered steps ON - hands step one after another (this Mega only)")
                                   : F("Staggered steps OFF - all hands step together"));
       break;
 
-        case 'l':
+    case 'l':
       positionCommand(args);
+      break;
+
+        case 'q':
+      speedCommand(args);  // doesn't stop a running pattern
       break;
 
     case 'e':
@@ -2074,7 +2150,7 @@ void handleCommand(String line) {
       break;
 
     default:
-      Serial.println("Commands: h c d n j w v x i e g l r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
+      Serial.println("Commands: h c d n j w v x i e g l q r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
   }
 }
 
@@ -2100,6 +2176,7 @@ void setup() {
 
   loadCalibration();
   loadFitted();
+  loadSpeeds();
   printPosition();
   sendPositionToMega2();  // Mega 1 only
   if (fittedMask != ALL_CLOCKS) printFitted();
@@ -2131,7 +2208,13 @@ void onI2CReceive(int count) {
   char value = Wire.read();
   while (Wire.available()) Wire.read();
   if (type == 'D' && value >= 0 && value <= 9) i2cDigit = value;
-  else if (type == 'C') i2cCommand = value;
+  else if (type == 'C') {
+    uint8_t next = (i2cCmdHead + 1) & 3;
+    if (next != i2cCmdTail) {  // full = dropped
+      i2cCommands[i2cCmdHead] = value;
+      i2cCmdHead = next;
+    }
+  }
 }
 
 // I2C interrupt: the ESP32 collects printed output - 1 count byte, then up to 31 bytes
@@ -2149,8 +2232,11 @@ void checkI2C() {
   noInterrupts();
   int d = i2cDigit;
   i2cDigit = -1;
-  char c = i2cCommand;
-  i2cCommand = 0;
+  char c = 0;
+  if (i2cCmdTail != i2cCmdHead) {  // one command per loop
+    c = i2cCommands[i2cCmdTail];
+    i2cCmdTail = (i2cCmdTail + 1) & 3;
+  }
   interrupts();
   if (c) {
     Serial.print("ESP32 says: ");

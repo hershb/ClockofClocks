@@ -1,34 +1,135 @@
 // ESP32 time master for the Clock of Clocks.
-// Gets the time from the internet (NTP), and whenever a digit changes sends it
-// to that digit's board (each board's Mega 1, which draws it on both its Megas).
-// Also blinks a colon LED once a second, locked to the real second, like the
-// flashing colon on a digital clock.
+// Gets the time from the internet (NTP) and, whenever a digit of the time changes,
+// sends it to that digit's board. Each board is 48 hands on two Megas: Mega 1
+// (top half, hands 1-24, clocks 1-12) gets the digit and passes the bottom half on
+// to Mega 2 (hands 25-48, clocks 13-24) over the link wire. Also blinks a colon LED
+// once a second, locked to the real second.
 //
-// Boards (position = I2C address, set on each board's Mega 1 with l <position>):
-//   1 hour tens 0x13   2 hour units 0x12   3 minute tens 0x11   4 minute units 0x10
-// Only the boards marked connected in boardConnected[] are sent to.
+// WiFi name and password go in secrets.h (copy secrets_example.h to secrets.h -
+// secrets.h is not committed to GitHub). Time zone: TIME_ZONE below. 24-hour or
+// 12-hour: HOUR_24 below.
 //
-// WiFi name and password go in secrets.h (copy secrets_example.h to secrets.h
-// - secrets.h is not committed to GitHub).
+// ============================ BOARDS AND ADDRESSES ============================
+//   Board  Digit          Mega 1  Mega 2   Seen from the front, left to right:
+//     1    hour tens       0x13    0x23      1  2  :  3  4
+//     2    hour units      0x12    0x22
+//     3    minute tens     0x11    0x21
+//     4    minute units    0x10    0x20
+// - A board's position is stored IN ITS MEGA 1 (EEPROM), set with l (see below).
+//   Mega 1 tells its Mega 2 at power-up and after l. Calibration and the fitted
+//   list are also stored in each Mega, so they move with the Mega if you swap one.
+// - boardConnected[] below says which boards are wired up (now: 3 and 4). The
+//   ESP32 only sends to those. b switches one on/off until the next reset.
+// - The scan (a) labels each address from this table - it can't see which board
+//   is physically where. To check: d 3 8 should draw 8 on the minute-tens board.
 //
-// Serial Monitor 115200 baud, "Newline". Commands:
-//   t          print the time and what each board was last sent
-//   d 5        send digit 5 to every connected board now (test); d 3 5 = board 3 only
-//   c h        send a command letter to every connected board (h = home, f = free ...);
-//              c 3 h = board 3 only
-//   s          send the current digits again
-//   b          list the boards; b 2 = board 2 connected / not connected (until reset)
-//   @3         talk to board 3's Mega 1: every line you type goes to it as if typed
-//              in its own Serial Monitor (e all, l 3, w 1 360, i 5 ...), and what it
-//              prints comes back here. Any line stops a running test. @ on its own = back.
-//              Lines up to 30 characters.
-//   @3.2       the same with board 3's Mega 2 (address + 0x10; Mega 1 tells it the
-//              board position at power-up)
-//   a          scan the I2C bus and list every Mega that answers
+// ====================== ESP32 COMMANDS (Serial Monitor) =======================
+// 115200 baud, line ending "Newline". [board] = 1-4, optional: without it the
+// command goes to every connected board.
+//
+//   Command     Example     What it does
+//   ----------  ----------  ----------------------------------------------------
+//   t           t           Time, pattern / hourly status, every board and the
+//                           last digit sent to it.
+//   d [b] <n>   d 5         Draw digit 5 on every connected board now (test).
+//               d 3 8       Draw 8 on board 3 only. The real time comes back at
+//                           that board's next digit change, or straight away with s.
+//   s           s           Send every board its current digit again. Use after
+//                           tests, f, h or anything that left the hands elsewhere.
+//   c [b] <x>   c h         Send ONE command letter (no numbers after it) to Mega 1
+//               c 3 f       of every board / board 3. Mega 1 passes h f u b c p o
+//                           and digits on to its Mega 2. Replies aren't shown -
+//                           use @ to see what a Mega prints. Useful letters:
+//                             c h  home          c f  motors off (turn by hand)
+//                             c c  calibrate     c b  box shape     c u  all up
+//                             c o  pattern start c p  pattern run / pause
+//                             c m  show (0-5, pattern, 6-9) - blocks that board
+//                           Careful: c 3 on its own sends the letter '3' = digit 3.
+//   p [s]       p           Pattern on every board: hands go to the six boxes, the
+//                           pattern runs and the time updates are held. p again =
+//                           stop, every board gets its current digit straight away.
+//               p 30        Pattern for 30 s, then back to the time.
+//   h [s]       h           Hourly pattern on/off - off at power-up, not saved.
+//               h 45        On, 45 s at every full hour (default 20 s).
+//   q [p] [d]   q           Show the speeds of both Megas of every board, labelled
+//                           [board.mega], e.g. [3.2] = board 3, Mega 2.
+//               q 220       Pattern speed 220 on every Mega.
+//               q 220 140   Pattern 220, digits/shapes 140.
+//               q d         Back to the sketch defaults (pattern 180, digits 108).
+//                           Numbers = microseconds per half-step: bigger = slower.
+//                           180 = about 4.1 s per turn, 108 = about 2.5 s. Saved on
+//                           the Megas. Homing is fixed at 108 (calibration only
+//                           holds at that speed), so no recalibration is needed.
+//                           The motors grind around 90 - stay away from it.
+//   a           a           Scan I2C: every Mega that answers, with its board/Mega.
+//   b [b]       b           List the boards and which are connected.
+//               b 2         Switch board 2 connected / not connected (until reset).
+//   @<b>        @3          TALK to board 3's Mega 1 (see below).
+//   @<b>.2      @3.2        TALK to board 3's Mega 2.
+//   @<b> <cmd>  @3 q 220    Same, and sends q 220 to it straight away (still
+//                           talking to it afterwards - @ on its own = back).
+//   @           @           Stop talking - back to these ESP32 commands.
+//
+// ===================== TALKING TO ONE MEGA (@ talk mode) ======================
+// @3 (or @3.1) / @3.2 makes the ESP32 a remote Serial Monitor for that Mega: every
+// line you type goes to it exactly as if typed in its own Serial Monitor, and what
+// it prints comes back here. No USB needed. The clock keeps updating meanwhile.
+//   - EVERY line goes to the Mega - even t, a, s, q, d mean the MEGA's command
+//     here (e.g. a = alternate test, not the scan). Type @ alone to come back.
+//   - Any line stops a running test (like "any key" on the Mega's USB).
+//   - Lines up to 30 characters. If a Mega prints a lot very fast (x, v), a few
+//     lines can be lost (it buffers 256 characters).
+//   - Each Mega only does its own half: on Mega 2 (@3.2), h c f etc. move just
+//     the bottom half. Use Mega 1 (@3, or c from the ESP32) to move a whole board.
+//
+// Mega commands you can type in @ mode (full list at the top of clock24_M1/M2):
+//   h            home                     c         calibrate (tops up, bottoms down)
+//   f            motors off               d         show the stored calibration
+//   0-9          draw a digit             b / u     box / all hands up
+//   o / p        pattern start / run      m, m 1    show 3 times / once
+//   z, z 500     count 0-9 (2 s / 0.5 s)  n 5 -1.5  nudge hand 5's home by -1.5 deg
+//   j 5 10       jog hand 5 by 10 deg     t, t 5    hand test (all / hand 5)
+//   w 1 360      each hand one turn in turn (Mega 1 then carries on to Mega 2)
+//   r 108        speed of w v x i tests   i 3       clock 3 sensor test (turns)
+//   i 3 0        clock 3 live sensor V    v         fast sensor sweep
+//   x            crosstalk test           s         sensor monitor (any line stops)
+//   y, y 360     all CW then CCW          a, a 360  tops CCW, bottoms CW
+//   k 9          DIR finder for hand 9    g         staggered steps on/off (test)
+//   e            fitted clocks            e all     every clock fitted
+//   e 1 3        only clocks 1 and 3      l         board position
+//   l 3          this board = minute tens (Mega 1 only; also sets its Mega 2)
+//   q            speeds (as above, this Mega only). From @3, a speed change
+//                (q 400, q d) is also sent to the board's Mega 2 - reply [3.2]
+// Hand and clock numbers: Mega 1 = hands 1-24 / clocks 1-12, Mega 2 = 25-48 / 13-24.
+//
+// ================================== RECIPES ==================================
+// Calibrate everything:  c f -> set every top hand UP, every bottom hand DOWN by
+//                        hand -> c c -> c h, c b, c h to check -> s for the time.
+// Calibrate one board:   c 3 f -> set board 3's hands -> c 3 c -> c 3 h -> s.
+//                        (or @3 then f, c, h - and you see its report)
+// After any test:        w x v t y a k f, or a failed calibration, leave Mega 1
+//                        "not homed": digits then only appear on the bottom half.
+//                        Fix: c h (or @3 then h), then s.
+// Set a new board:       @4 then l 3 then @ (with ONLY that board's SDA connected,
+//                        if another board already uses that address).
+// Swap two positions:    never let two boards share an address - go via a spare:
+//                        @4 l 1 @, @3 l 4 @, @1 l 3 @.
+// Change speeds:         q 220 140 (all Megas), q to check, q d to undo.
+// Fitted clocks:         if a Mega skips clocks, @3 (or @3.2) then e, e all.
+//
+// ============================== WHAT IT PRINTS ===============================
+//   "Mega 0x11 didn't answer (error 2)"  nothing at that address: board not
+//        connected (b), its SDA/SCL/GND wire, or its Mega 1 isn't position 3 -
+//        scan with a to see which addresses answer.
+//   "Not homed - type h first"  (from a Mega in @ mode)  send h.
+//   "Not calibrated yet"  f, set the hands, c.
+//   "Speed warning: ..."  the Mega can't step that fast - use a bigger q value.
 //
 // Wiring: SDA 21 YELLOW, SCL 22 BLUE -> BSS138 level shifter -> every board's ESP1
 //         header (pin 1 YELLOW SDA, 2 BLUE SCL, 3 BLACK GND). One shifter for the whole clock; HV = 5V.
 //         Colon LED: LED_PIN -> 330 ohm -> LED -> GND.
+//         Power the ESP32 from its USB, or from the board's 5V into VUSB (never both
+//         at once, and not from a Mega's 3V3 - too weak for WiFi).
 
 #include <WiFi.h>
 #include <Wire.h>
@@ -112,11 +213,81 @@ void pollTalkBoard() {
   }
 }
 
-// ================= TIME =================
-bool timeValid = false;
+// ================= EVERY MEGA (q) =================
+// Prints one Mega's reply, each line labelled, e.g. "[3.2] Pattern speed: ..."
+void showReply(uint8_t addr, const char *label, unsigned long waitMs) {
+  bool lineStart = true;
+  unsigned long start = millis();
+  while (millis() - start < waitMs) {
+    if (Wire.requestFrom((int)addr, 32) == 0) return;
+    int n = Wire.read();
+    if (n < 0 || n > 31) n = 0;
+    for (int i = 0; i < n && Wire.available(); i++) {
+      char c = Wire.read();
+      if (lineStart) Serial.print(label);
+      Serial.write(c);
+      lineStart = (c == '\n');
+    }
+    while (Wire.available()) Wire.read();
+    if (n) {                        // got some - keep reading while more comes
+      start = millis();
+      waitMs = 200;
+    } else {
+      delay(10);
+    }
+  }
+}
+
+// Sends a command line to both Megas of every connected board, then shows the replies
+void sendToAllMegas(const String &text) {
+  for (int b = 1; b <= 4; b++)
+    for (int m = 1; m <= 2 && boardConnected[b]; m++) sendText(BOARD_ADDR[b] + (m == 2 ? 0x10 : 0), text);
+  for (int b = 1; b <= 4; b++)
+    for (int m = 1; m <= 2 && boardConnected[b]; m++) {
+      char label[8];
+      snprintf(label, sizeof(label), "[%d.%d] ", b, m);
+      showReply(BOARD_ADDR[b] + (m == 2 ? 0x10 : 0), label, 1500);  // a Mega mid-move answers late
+    }
+}
+
+// A line typed in @ mode. A speed change (q ...) sent to a board's Mega 1 also
+// goes to its Mega 2, so both halves of the board keep the same speed.
+void sendTalkLine(const String &line) {
+  sendText(talkAddr(), line);
+  if (talkMega == 1 && line.charAt(0) == 'q' && line.length() > 1) {
+    sendText(BOARD_ADDR[talkBoard] + 0x10, line);
+    char label[8];
+    snprintf(label, sizeof(label), "[%d.2] ", talkBoard);
+    showReply(BOARD_ADDR[talkBoard] + 0x10, label, 1500);
+  }
+}
+
+// ================= PATTERN MODE (p, h) =================
+bool patternMode = false;           // true = pattern running, time updates held
+unsigned long patternEndMs = 0;     // 0 = until p
+bool hourlyPattern = false;         // h: pattern on the hour (off at power-up)
+unsigned int hourlySeconds = 20;
+int lastHourlyHour = -1;
 int sentDigit[5] = { -1, -1, -1, -1, -1 };    // digit each board last accepted (-1 = send now)
 unsigned long lastTry[5] = { 0, 0, 0, 0, 0 };
 
+void startPattern(unsigned int seconds) {
+  patternMode = true;
+  patternEndMs = seconds ? millis() + seconds * 1000UL : 0;
+  sendToBoards(0, 'C', 'o');        // six boxes (this also pauses)...
+  sendToBoards(0, 'C', 'p');        // ...then run - the Megas queue both
+  if (seconds) Serial.printf("Pattern for %u s, then back to the time\n", seconds);
+  else Serial.println("Pattern running - p to go back to the time");
+}
+
+void stopPattern() {
+  patternMode = false;
+  for (int b = 1; b <= 4; b++) { sentDigit[b] = -1; lastTry[b] = 0; }   // a digit stops the pattern
+  Serial.println("Pattern stopped - showing the time");
+}
+
+// ================= TIME =================
+bool timeValid = false;
 bool getTime(struct tm &t) {
   if (!getLocalTime(&t, 0)) return false;
   return t.tm_year > (2024 - 1900); // not synced yet = 1970
@@ -147,6 +318,8 @@ void printTime() {
   char buf[40];
   strftime(buf, sizeof(buf), "%a %d %b %Y %H:%M:%S %Z", &t);
   Serial.println(buf);
+  if (patternMode) Serial.println("  pattern running (time updates held)");
+  Serial.printf("  hourly pattern %s (%u s)\n", hourlyPattern ? "ON" : "off", hourlySeconds);
   printBoards();
 }
 
@@ -156,6 +329,17 @@ void updateClock() {
   struct tm t;
   if (!getTime(t)) return;
   if (!timeValid) { timeValid = true; Serial.print("Time synced: "); printTime(); }
+
+  if (hourlyPattern && !patternMode && t.tm_min == 0 && t.tm_hour != lastHourlyHour) {
+    lastHourlyHour = t.tm_hour;
+    Serial.printf("%02d:00  hourly pattern\n", t.tm_hour);
+    startPattern(hourlySeconds);
+  }
+  if (patternMode) {
+    if (patternEndMs && (long)(millis() - patternEndMs) >= 0) stopPattern();
+    else return;                    // hold the time while the pattern runs
+  }
+
   for (int b = 1; b <= 4; b++) {
     if (!boardConnected[b]) continue;
     int digit = boardDigit(b, t);
@@ -211,7 +395,7 @@ void handleLine(String line) {
       Serial.printf("Back to the ESP32 (stopped talking to board %d)\n", talkBoard);
       talkBoard = 0;
     } else if (line.length()) {
-      sendText(talkAddr(), line);
+      sendTalkLine(line);
     }
     return;
   }
@@ -219,6 +403,13 @@ void handleLine(String line) {
   if (line.charAt(0) == '@') {
     String a = line.substring(1);
     a.trim();
+    String rest = "";               // "@3 q 220": q 220 is sent to the Mega too
+    int sp = a.indexOf(' ');
+    if (sp > 0) {
+      rest = a.substring(sp + 1);
+      rest.trim();
+      a = a.substring(0, sp);
+    }
     int b = a.toInt();
     int m = a.endsWith(".2") ? 2 : 1;
     if (b < 1 || b > 4 || (a.indexOf('.') >= 0 && !a.endsWith(".1") && m != 2)) {
@@ -229,6 +420,7 @@ void handleLine(String line) {
     talkMega = m;
     Serial.printf("Talking to board %d (%s) Mega %d, 0x%02X - type its commands; @ on its own = back\n",
                   b, BOARD_NAME[b], m, talkAddr());
+    if (rest.length()) sendTalkLine(rest);
     return;
   }
   char cmd = line.charAt(0);
@@ -264,6 +456,19 @@ void handleLine(String line) {
     }
     Serial.printf("%d found\n", found);
   }
+  else if (cmd == 'q') {
+    sendToAllMegas(arg.length() ? "q " + arg : String("q"));
+  }
+  else if (cmd == 'p') {
+    if (patternMode) stopPattern();
+    else startPattern(arg.toInt());
+  }
+  else if (cmd == 'h') {
+    int sec = arg.toInt();
+    if (sec > 0) { hourlySeconds = sec; hourlyPattern = true; }
+    else hourlyPattern = !hourlyPattern;
+    Serial.printf("Hourly pattern %s (%u s on the hour)\n", hourlyPattern ? "ON" : "off", hourlySeconds);
+  }
   else if (cmd == 'b') {
     int b = arg.toInt();
     if (b >= 1 && b <= 4) {
@@ -273,7 +478,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us], p [s], h [s], @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
