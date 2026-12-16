@@ -3,15 +3,15 @@
 
 // ================= PINS =================
 
-const int DIR_PIN  = 2;
-const int STEP_PIN = 3;
-const int EN_PIN   = 53;             // LOW = motor on, HIGH = motor off
+const int DIR_PIN  = 33;
+const int STEP_PIN = 28;
+const int EN_PIN   = 19;             // LOW = motor on, HIGH = motor off
 
-const int IR_PIN   = A0;
+const int IR_PIN   = A11;
 const int DETECTED = HIGH;          // sensor reads 1 when the hand reflects
 
 // ================= MOTOR SETUP =================
-const long STEPS_PER_REV = 180L * 64;    // steps per turn of the hand (11,520)
+const long STEPS_PER_REV = 180L * 32;    // steps per turn of the hand (11,520)
 
 // Doubled from 123 to keep the same movement now that STEPS_PER_REV is correct
 const float HOME_DEGREES  = 246.0;  // position after homing (from the sensor trigger point)
