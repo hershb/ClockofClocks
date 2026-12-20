@@ -18,7 +18,7 @@
 // - A board's position is stored IN ITS MEGA 1 (EEPROM), set with l (see below).
 //   Mega 1 tells its Mega 2 at power-up and after l. Calibration and the fitted
 //   list are also stored in each Mega, so they move with the Mega if you swap one.
-// - boardConnected[] below says which boards are wired up (now: 3 and 4). The
+// - boardConnected[] below says which boards are wired up (now: 2, 3 and 4). The
 //   ESP32 only sends to those. b switches one on/off until the next reset.
 // - The scan (a) labels each address from this table - it can't see which board
 //   is physically where. To check: d 3 8 should draw 8 on the minute-tens board.
@@ -148,7 +148,7 @@ const int LED_PIN = 5;              // colon LED (5 = the on-board LED on the Sp
 const uint8_t BOARD_ADDR[5] = { 0, 0x13, 0x12, 0x11, 0x10 };
 const char *const BOARD_NAME[5] = { "", "hour tens", "hour units", "minute tens", "minute units" };
 // Which boards are wired up. An unconnected board would print "didn't answer" every second.
-bool boardConnected[5] = { false, false, false, true, true };   // minute tens + minute units
+bool boardConnected[5] = { false, false, true, true, true };    // hour units + minute tens + minute units
 
 const bool HOUR_24 = true;          // false = 12-hour clock (1-12)
 
