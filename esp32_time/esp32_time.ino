@@ -57,10 +57,20 @@
 //               h 45        On, 45 s at every full hour (default 20 s).
 //               h m         TEST: on, every minute instead (h m 10 = 10 s each);
 //                           h m again = back to hourly, h = off.
-//   (midnight)              The pattern also runs for 30 s every midnight, without
-//                           any command. MIDNIGHT_SECONDS below changes it (0 =
+//   (midnight)              Every midnight, without any command: 0000 is drawn and
+//                           shown for 10 s, then the pattern runs for 10 s.
+//                           MIDNIGHT_SECONDS below changes the pattern's length (0 =
 //                           never). x stops it that night, not the next.
-//   x           x           TIME ONLY: stop any pattern, hourly pattern off, and
+//   word <text> word LOVE   Show a word, one letter or digit per board, until x. Up
+//                           to 4 characters; spaces leave a board blank.
+//               word LOVE 10  The same for 10 s, then back to the time.
+//   say <words> say I LOVE YOU     One word after another, 2 s each, then back to
+//                           the time. No end mark needed. x stops it.
+//               say I LOVE YOU /5  The same, 5 s each.
+//               say I_AM GLAD  _ keeps short words together: I AM, then GLAD.
+//                           The seconds count from when all the hands have arrived.
+//                           Needs the 2026-12-23 sketches on the Megas.
+//   x           x           TIME ONLY: stop any pattern or word, hourly pattern off, and
 //                           send every board its digit (always - doesn't flip
 //                           anything on/off like p and h do).
 //   q [p] [d] [h] q         Show the speeds of both Megas of every board, labelled
@@ -281,10 +291,12 @@ void sendTalkLine(const String &line) {
 
 // ================= PATTERN MODE (p, h) =================
 bool patternMode = false;           // true = pattern running, time updates held
+extern bool wordMode;               // see WORDS
 unsigned long patternEndMs = 0;     // 0 = until p
 bool hourlyPattern = false;         // h: pattern on the hour (off at power-up)
 unsigned int hourlySeconds = 20;
-const unsigned int MIDNIGHT_SECONDS = 30;   // pattern every midnight, always on (0 = never)
+const unsigned int MIDNIGHT_SECONDS = 10;   // pattern every midnight, always on (0 = never)
+const int MIDNIGHT_START_S = 20;    // 0000 first: up to 10 s to draw it (at q's 400) + 10 s to look at it
 int lastHourlyHour = -1;           // hour*60 + minute of the last one, so it runs once
 bool hourlyEveryMinute = false;     // h m: test - every minute instead of every hour
 int sentDigit[5] = { -1, -1, -1, -1, -1 };    // digit each board last accepted (-1 = send now)
@@ -302,6 +314,7 @@ bool patternDelayed = false;        // p 30 10: still showing the time, pattern 
 unsigned long patternDelayMs = 0;   // when the hands may start moving
 void startPattern(unsigned int seconds) {
   patternMode = true;
+  wordMode = false;                 // the pattern takes over from a word
   patternDelayed = false;
   patternEndMs = 0;                 // set when the pattern really starts
   patternSeconds = seconds;
@@ -321,6 +334,129 @@ void updatePattern() {
   patternEndMs = patternSeconds ? millis() + patternSeconds * 1000UL : 0;
   if (patternSeconds) Serial.printf("Pattern for %u s, then back to the time\n", patternSeconds);
   else Serial.println("Pattern running - p to go back to the time");
+}
+
+// ================= WORDS (word, say) =================
+// One letter per board, left to right. Letters go straight to both Megas of a board
+// ('L' message), digits to Mega 1 as usual. The time is held until x or the end.
+// Each word's seconds count from when every hand has arrived - the Megas are asked.
+const unsigned int SAY_SECONDS = 2;         // say: how long each word stays
+const unsigned long WORD_UNKNOWN_MS = 10500;  // wait this long for a Mega with an older sketch
+bool wordMode = false;
+String wordsLeft = "";              // words still to come, separated by spaces
+unsigned long wordHoldMs = 0;       // how long each word stays; 0 = until x
+unsigned long wordSentMs = 0;       // when this word was sent
+unsigned long wordBusyMs = 0;       // when a hand was last moving
+bool wordDrawn = false;
+
+// true if any connected Mega's hands are still moving (or it can't tell us yet)
+bool handsBusy() {
+  for (int b = 1; b <= 4; b++) {
+    for (int m = 0; m < 2 && boardConnected[b]; m++) {
+      uint8_t addr = BOARD_ADDR[b] + m * 0x10;
+      if (!sendToMega(addr, 'S', 0, true)) continue;          // not there - don't wait for it
+      if (Wire.requestFrom((int)addr, 1) == 0) continue;
+      int r = Wire.read();
+      if (r == 0xB1) return true;
+      if (r != 0xB0 && millis() - wordSentMs < WORD_UNKNOWN_MS) return true;
+    }
+  }
+  return false;
+}
+
+bool wordOK(const String &w) {
+  bool ok = w.length() >= 1 && w.length() <= 4;
+  for (unsigned int i = 0; i < w.length(); i++) {
+    char c = w.charAt(i);
+    if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_')) ok = false;   // _ = a blank board
+  }
+  if (!ok) Serial.printf("\"%s\" doesn't fit: 1 to 4 letters or digits per word\n", w.c_str());
+  return ok;
+}
+
+void drawWord(String w) {
+  Serial.printf("Showing %s\n", w.c_str());
+  if (w.length() < 3) w = " " + w;  // 1 or 2 letters: in the middle
+  while (w.length() < 4) w += ' ';
+  for (int b = 1; b <= 4; b++) {
+    if (!boardConnected[b]) continue;
+    char c = w.charAt(b - 1);
+    if (c >= '0' && c <= '9') sendToMega(BOARD_ADDR[b], 'D', c - '0');
+    else {
+      if (c == ' ') c = '_';
+      sendToMega(BOARD_ADDR[b], 'L', c);
+      sendToMega(BOARD_ADDR[b] + 0x10, 'L', c);
+    }
+  }
+  patternMode = false;
+  patternDelayed = false;
+  wordMode = true;
+  wordDrawn = false;
+  wordSentMs = wordBusyMs = millis();
+}
+
+// word LOVE, word LOVE 10
+void showWord(String text) {
+  text.trim();
+  text.toUpperCase();
+  unsigned int seconds = 0;
+  int sp = text.lastIndexOf(' ');
+  if (text.length() > 4 && sp > 0 && text.substring(sp + 1).toInt() > 0) {
+    seconds = text.substring(sp + 1).toInt();
+    text = text.substring(0, sp);
+    text.trim();
+  }
+  if (!wordOK(text)) return;
+  wordsLeft = "";
+  wordHoldMs = seconds * 1000UL;
+  drawWord(text);
+}
+
+String takeWord() {                 // removes and returns the first of wordsLeft
+  int sp = wordsLeft.indexOf(' ');
+  String w = sp < 0 ? wordsLeft : wordsLeft.substring(0, sp);
+  wordsLeft = sp < 0 ? String("") : wordsLeft.substring(sp + 1);
+  wordsLeft.trim();
+  return w;
+}
+
+// say I LOVE YOU, say I LOVE YOU /5
+void sayWords(String text) {
+  text.trim();
+  text.toUpperCase();
+  unsigned int seconds = SAY_SECONDS;
+  int slash = text.indexOf('/');
+  if (slash >= 0) {
+    if (text.substring(slash + 1).toInt() > 0) seconds = text.substring(slash + 1).toInt();
+    text = text.substring(0, slash);
+    text.trim();
+  }
+  if (text.length() == 0) {
+    Serial.println("Usage: say <words> [/seconds each], e.g. say I LOVE YOU or say I LOVE YOU /5");
+    return;
+  }
+  wordsLeft = text;                 // check every word before starting
+  while (wordsLeft.length()) if (!wordOK(takeWord())) { wordsLeft = ""; return; }
+  wordsLeft = text;
+  wordHoldMs = seconds * 1000UL;
+  drawWord(takeWord());
+}
+
+// Called often: next word, or back to the time, once this one has been up long enough
+void updateWords() {
+  static unsigned long lastPoll = 0;
+  if (!wordMode || !wordHoldMs || millis() - lastPoll < 50) return;
+  lastPoll = millis();
+  if (!wordDrawn) {
+    if (handsBusy()) wordBusyMs = millis();
+    if (millis() - wordBusyMs < 300) return;    // still for 0.3 s = arrived
+    wordDrawn = true;
+  }
+  if (millis() - wordBusyMs < wordHoldMs) return;
+  if (wordsLeft.length()) { drawWord(takeWord()); return; }
+  wordMode = false;
+  for (int b = 1; b <= 4; b++) { sentDigit[b] = -1; lastTry[b] = 0; }
+  Serial.println("Back to the time");
 }
 
 void stopPattern() {
@@ -378,8 +514,9 @@ void updateClock() {
   int nowKey = t.tm_hour * 60 + t.tm_min;
   if (nowKey != lastHourlyHour) {
     lastHourlyHour = -1;            // that minute is over, so the same time tomorrow counts again
-    bool midnight = MIDNIGHT_SECONDS > 0 && nowKey == 0;
-    bool hourly = hourlyPattern && (t.tm_min == 0 || hourlyEveryMinute);
+    bool midnightMinute = MIDNIGHT_SECONDS > 0 && nowKey == 0;
+    bool midnight = midnightMinute && t.tm_sec >= MIDNIGHT_START_S;
+    bool hourly = !midnightMinute && hourlyPattern && (t.tm_min == 0 || hourlyEveryMinute);
     if (midnight || hourly) {
       lastHourlyHour = nowKey;      // once only, also if a pattern is already running
       if (!patternMode) {
@@ -393,6 +530,7 @@ void updateClock() {
     if (patternEndMs && (long)(millis() - patternEndMs) >= 0) stopPattern();
     else return;                    // hold the time while the pattern runs
   }
+  if (wordMode) return;             // hold the time during a word (see updateWords)
 
   for (int b = 1; b <= 4; b++) {
     if (!boardConnected[b]) continue;
@@ -455,6 +593,8 @@ void handleLine(String line) {
     if (line == "@") {
       Serial.printf("Back to the ESP32 (stopped talking to board %d)\n", talkBoard);
       talkBoard = 0;
+    } else if (line.startsWith("word ") || line.startsWith("say ")) {   // a Mega would run w or s
+      Serial.println("word and say are ESP32 commands - type @ on its own first");
     } else if (line.length()) {
       sendTalkLine(line);
     }
@@ -482,6 +622,14 @@ void handleLine(String line) {
     Serial.printf("Talking to board %d (%s) Mega %d, 0x%02X - type its commands; @ on its own = back\n",
                   b, BOARD_NAME[b], m, talkAddr());
     if (rest.length()) sendTalkLine(rest);
+    return;
+  }
+  if (line.startsWith("say")) {
+    sayWords(line.substring(3));
+    return;
+  }
+  if (line.startsWith("word")) {
+    showWord(line.substring(4));
     return;
   }
   char cmd = line.charAt(0);
@@ -523,6 +671,7 @@ void handleLine(String line) {
   else if (cmd == 'x') {            // time only - same result whatever state things were in
     patternMode = false;
     patternDelayed = false;
+    wordMode = false;
     patternEndMs = 0;
     hourlyPattern = false;
     hourlyEveryMinute = false;
@@ -568,7 +717,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
@@ -587,6 +736,7 @@ void setup() {
 void loop() {
   connectWiFi();
   updatePattern();
+  updateWords();
   updateClock();
   updateLed();
   pollTalkBoard();

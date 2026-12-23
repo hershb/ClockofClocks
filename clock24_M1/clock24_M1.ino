@@ -194,9 +194,15 @@ const int LINK_PIN = 18;
 // Mega 1 takes digits and commands and passes them on to Mega 2 over the link.
 // Both Megas take @ text lines (see RemoteSerial and BOARD POSITION).
 // Messages: 'D', digit 0-9 -> show that digit (this board's digit of the time)
+//            'S', anything    -> the next read returns 0xB1 = hands moving or about to,
+//                                0xB0 = finished (the ESP32 times its words with it)
+//            'L', A-Z or _    -> show that letter (sent to both Megas; _ = blank)
 //            'C', letter      -> run that command, e.g. 'C','h' = home
 // I2C address: 0x10-0x13 from the board position (l command, BOARD POSITION)
 volatile int i2cDigit = -1;        // waiting to be shown (set in the I2C interrupt)
+volatile char i2cLetter = 0;       // A-Z or _ (blank) waiting to be shown - sent to BOTH Megas
+volatile bool handsMoving = false;  // true during a move
+volatile bool i2cAskBusy = false;   // the ESP32 sent 'S': its next read gets "busy or not" instead of text
 volatile char i2cCommands[4];      // commands from the ESP32 waiting, oldest first (so o then p both arrive)
 volatile uint8_t i2cCmdHead = 0, i2cCmdTail = 0;
 
@@ -303,6 +309,38 @@ const int16_t DIGITS[10][NUM_HANDS] PROGMEM = {
   /* 9 */ { 90, 180, 270, 90, 90, 270, 270, 180, 180, 0, 90, 180, 270, 180, 180, 0, 0, 180, 90, 0, 270, 0, 0, 180 },      // top half same as 8
 };
 const bool DIGIT_DEFINED[10] = { true, true, true, true, true, true, true, true, true, true };
+
+// ================= LETTERS =================
+// 2026-12-23: A-Z, one letter per board (the top half is on this Mega). Designed and
+// drawn by letters/letters.py - change them there and copy letters_table.txt here.
+const int16_t LETTERS[26][NUM_HANDS] PROGMEM = {  // stored in flash, not RAM
+  /* A */ { 225,225, 225,90, 270,135, 225,225, 180,45, 180,90, 270,180, 315,180, 180,0, 180,0, 0,180, 0,180 },
+  /* B */ { 180,90, 270,90, 270,135, 225,225, 180,0, 180,90, 270,180, 315,180, 180,0, 90,0, 0,270, 0,225 },
+  /* C */ { 225,225, 225,90, 270,90, 270,180, 180,45, 90,180, 90,270, 0,270, 180,0, 0,180, 225,225, 225,225 },
+  /* D */ { 180,90, 270,90, 270,135, 225,225, 180,0, 180,90, 270,180, 315,180, 180,0, 180,0, 0,180, 0,180 },
+  /* E */ { 180,90, 270,90, 270,90, 270,180, 180,0, 90,180, 90,270, 0,270, 180,0, 0,90, 270,180, 225,225 },
+  /* F */ { 180,90, 270,90, 270,90, 270,180, 180,0, 90,180, 90,270, 0,270, 180,0, 0,90, 270,180, 225,225 },
+  /* G */ { 225,225, 225,90, 270,90, 270,180, 180,45, 90,180, 90,270, 0,270, 180,0, 0,180, 225,225, 225,225 },
+  /* H */ { 180,90, 270,180, 180,90, 270,180, 180,0, 0,180, 180,0, 0,180, 180,0, 0,90, 270,0, 0,180 },
+  /* I */ { 180,90, 270,90, 270,90, 270,180, 90,0, 180,270, 90,180, 0,270, 225,225, 180,0, 0,180, 225,225 },
+  /* J */ { 225,225, 225,225, 180,90, 270,180, 225,225, 225,225, 180,0, 0,180, 225,225, 225,225, 180,0, 0,180 },
+  /* K */ { 180,90, 270,180, 180,90, 270,180, 180,0, 0,180, 225,0, 0,225, 180,0, 0,45, 45,180, 225,225 },
+  /* L */ { 180,90, 270,180, 225,225, 225,225, 180,0, 0,180, 225,225, 225,225, 180,0, 0,180, 225,225, 225,225 },
+  /* M */ { 135,180, 225,225, 225,225, 225,180, 0,180, 315,135, 45,225, 0,180, 0,180, 180,135, 180,225, 0,180 },
+  /* N */ { 180,90, 270,180, 180,90, 270,180, 180,0, 0,135, 180,0, 0,180, 180,0, 225,225, 315,0, 0,180 },
+  /* O */ { 225,225, 225,90, 270,135, 225,225, 180,45, 180,90, 270,180, 315,180, 180,0, 180,0, 0,180, 0,180 },
+  /* P */ { 180,90, 270,90, 270,135, 225,225, 180,0, 180,90, 270,180, 315,180, 180,0, 90,0, 0,270, 0,225 },
+  /* Q */ { 225,225, 225,90, 270,135, 225,225, 180,45, 180,90, 270,180, 315,180, 180,0, 180,0, 0,180, 0,180 },
+  /* R */ { 180,90, 270,90, 270,135, 225,225, 180,0, 180,90, 270,180, 315,180, 180,0, 90,0, 0,270, 0,225 },
+  /* S */ { 225,225, 90,225, 90,270, 180,270, 45,180, 180,90, 270,90, 270,0, 0,135, 90,0, 135,270, 225,225 },
+  /* T */ { 180,90, 270,90, 270,90, 270,180, 90,0, 180,270, 90,180, 0,270, 225,225, 180,0, 0,180, 225,225 },
+  /* U */ { 180,90, 270,180, 180,90, 270,180, 180,0, 0,180, 180,0, 0,180, 180,0, 0,180, 180,0, 0,180 },
+  /* V */ { 180,90, 270,180, 90,180, 180,270, 180,0, 0,180, 0,180, 180,0, 180,0, 0,180, 0,180, 180,0 },
+  /* W */ { 180,90, 270,180, 90,180, 180,270, 180,0, 0,180, 0,180, 180,0, 180,0, 0,180, 0,180, 180,0 },
+  /* X */ { 90,180, 180,270, 180,90, 270,180, 0,135, 0,135, 0,225, 0,225, 225,225, 315,180, 45,180, 225,225 },
+  /* Y */ { 90,180, 180,270, 90,180, 180,270, 0,135, 0,135, 0,225, 225,0, 225,225, 315,180, 180,45, 225,225 },
+  /* Z */ { 180,90, 270,90, 270,90, 270,180, 90,0, 90,270, 225,270, 0,225, 225,225, 225,45, 45,225, 225,225 },
+};
 
 // Pattern start: six equal 2 x 2 boxes over the whole 4 x 6 display - one in
 // each corner and two in the middle (the middle pair straddles the two Megas).
@@ -1039,6 +1077,7 @@ void moveStepsAt(const long signedSteps[], unsigned long tickUs) {
     handPos[m] = ((handPos[m] + signedSteps[m]) % STEPS_PER_REV + STEPS_PER_REV) % STEPS_PER_REV;
   }
   if (total == 0) return;
+  handsMoving = true;
 
   enableSteppers();
   delayMicroseconds(10);
@@ -1099,6 +1138,7 @@ void moveStepsAt(const long signedSteps[], unsigned long tickUs) {
   }
 
   if (!HOLD_POSITION) disableSteppers();
+  handsMoving = false;
 }
 
 // Moves every hand CW to its target angle (0 = up)
@@ -1121,6 +1161,14 @@ void showDigit(int d, bool motorsOff = true) {
   for (int m = 0; m < NUM_HANDS; m++) targets[m] = (int16_t)pgm_read_word(&DIGITS[d][m]);
   moveHandsTo(targets);
   if (motorsOff) disableSteppers();  // EN released once the digit is drawn - motors off
+}
+
+// Moves the hands to a letter A-Z from the LETTERS table, or _ = blank (all parked)
+void showLetter(char c) {
+  float targets[NUM_HANDS];
+  for (int m = 0; m < NUM_HANDS; m++) targets[m] = c == '_' ? 225 : (int16_t)pgm_read_word(&LETTERS[c - 'A'][m]);
+  moveHandsTo(targets);
+  disableSteppers();  // like a digit: motors off once it's drawn
 }
 
 // Counts 0 to 9 with a pause between digits (any key stops). On Mega 1 each
@@ -1368,6 +1416,7 @@ void linkISR() {
   } else if (linkInPulse) {
     linkInPulse = false;
     linkPendingMs = (long)((micros() - linkFallUs + 500UL) / 1000UL);
+    i2cLetter = 0;  // a digit or command from Mega 1 replaces a letter not yet shown
   }
 }
 
@@ -1994,6 +2043,16 @@ void handleCommand(String line) {
     return;
   }
 
+  // One capital letter on its own (or _ = blank, all hands parked): show it. Only this
+  // Mega's half - the ESP32's word command sends the letter to both Megas.
+  if (line.length() == 1 && ((c >= 'A' && c <= 'Z') || c == '_')) {
+    paused = true;
+    Serial.print("Letter ");
+    Serial.println(c);
+    showLetter(c);
+    return;
+  }
+
   // Mega 1 passes these straight on to Mega 2 (before doing them itself)
   if (BOARD_ID == 1) {
     const char *forward = "hfubcpo";
@@ -2238,7 +2297,14 @@ void onI2CReceive(int count) {
   }
   char value = Wire.read();
   while (Wire.available()) Wire.read();
-  if (type == 'D' && value >= 0 && value <= 9) i2cDigit = value;
+  if (type == 'D' && value >= 0 && value <= 9) {
+    i2cDigit = value;
+    i2cLetter = 0;    // the newest one wins
+  } else if (type == 'S') i2cAskBusy = true;
+  else if (type == 'L' && ((value >= 'A' && value <= 'Z') || value == '_')) {
+    i2cLetter = value;
+    i2cDigit = -1;
+  }
   else if (type == 'C') {
     uint8_t next = (i2cCmdHead + 1) & 3;
     if (next != i2cCmdTail) {  // full = dropped
@@ -2250,6 +2316,12 @@ void onI2CReceive(int count) {
 
 // I2C interrupt: the ESP32 collects printed output - 1 count byte, then up to 31 bytes
 void onI2CRequest() {
+  if (i2cAskBusy) {
+    i2cAskBusy = false;
+    bool busy = handsMoving || i2cLetter || i2cDigit >= 0 || linkPendingMs >= 0 || linkInPulse;
+    Wire.write((uint8_t)(busy ? 0xB1 : 0xB0));
+    return;
+  }
   uint8_t buf[31];
   uint8_t n = Serial.outRead(buf, sizeof(buf));
   Wire.write(n);
@@ -2259,6 +2331,12 @@ void onI2CRequest() {
 // Acts on the last message from the ESP32 (outside the interrupt, as the
 // moves take seconds). A newer digit replaces one not yet shown.
 void checkI2C() {
+  char letter = i2cLetter;  // letters come to both Megas
+  if (letter) {
+    i2cLetter = 0;
+    Serial.print("ESP32 says: ");
+    handleCommand(String(letter));
+  }
   if (BOARD_ID != 1) return;
   noInterrupts();
   int d = i2cDigit;
