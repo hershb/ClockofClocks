@@ -89,7 +89,7 @@
 //                           The motors grind around 90 - stay away from it.
 //   led [n]     led 10      Colon LED brightness 0-100 % (0 = off). Saved on the ESP32.
 //               led         Show the brightness.
-//                           Always off while a word is showing (word, say, reveal).
+//                           Always off while a word or a pattern is showing.
 //   a           a           Scan I2C: every Mega that answers, with its board/Mega.
 //   b [b]       b           List the boards and which are connected.
 //               b 2         Switch board 2 connected / not connected (until reset).
@@ -611,7 +611,7 @@ void ledCommand(String arg) {
 
 // Colon LED locked to the real second (uses the sub-second part of the time)
 void updateLed() {
-  if (wordMode) {                    // word, say, reveal: no colon in a word
+  if (wordMode || patternMode) {     // only the time has a colon
     setLed(false);
     return;
   }
