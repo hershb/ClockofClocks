@@ -68,6 +68,8 @@
 //                           the time. No end mark needed. x stops it.
 //               say I LOVE YOU /5  The same, 5 s each.
 //               say I_AM GLAD  _ keeps short words together: I AM, then GLAD.
+//               say I LOVE YOU +10  Then 10 s of pattern, then the time. With both:
+//                           say I LOVE YOU /5 +10. Works with reveal too.
 //   reveal <words>  reveal I_AM IN__ LOVE   Like say, but the last word comes up
 //                           one letter at a time: L, LO, LOV, LOVE. /5 works too.
 //                           The seconds count from when all the hands have arrived.
@@ -355,6 +357,7 @@ unsigned long wordHoldMs = 0;       // how long each word stays; 0 = until x
 unsigned long wordSentMs = 0;       // when this word was sent
 unsigned long wordBusyMs = 0;       // when a hand was last moving
 bool wordDrawn = false;
+unsigned int patternAfterWords = 0; // say ... +10: seconds of pattern after the last word (0 = none)
 
 // true if any connected Mega's hands are still moving (or it can't tell us yet)
 bool handsBusy() {
@@ -415,6 +418,7 @@ void showWord(String text) {
   }
   if (!wordOK(text)) return;
   wordsLeft = "";
+  patternAfterWords = 0;
   wordHoldMs = seconds * 1000UL;
   drawWord(text);
 }
@@ -447,14 +451,19 @@ void sayWords(String text, bool reveal) {
   text.trim();
   text.toUpperCase();
   unsigned int seconds = SAY_SECONDS;
-  int slash = text.indexOf('/');
-  if (slash >= 0) {
-    if (text.substring(slash + 1).toInt() > 0) seconds = text.substring(slash + 1).toInt();
-    text = text.substring(0, slash);
-    text.trim();
+  unsigned int after = 0;
+  int slash = text.indexOf('/');    // /5 = seconds per word, +10 = pattern afterwards, in either order
+  int plus = text.indexOf('+');
+  if (slash >= 0 && text.substring(slash + 1).toInt() > 0) seconds = text.substring(slash + 1).toInt();
+  if (plus >= 0) {
+    after = 10;                     // + on its own = 10 s
+    if (text.substring(plus + 1).toInt() > 0) after = text.substring(plus + 1).toInt();
   }
+  if (slash >= 0 && (plus < 0 || slash < plus)) text = text.substring(0, slash);
+  else if (plus >= 0) text = text.substring(0, plus);
+  text.trim();
   if (text.length() == 0) {
-    Serial.println("Usage: say (or reveal) <words> [/seconds each], e.g. say I LOVE YOU or say I LOVE YOU /5");
+    Serial.println("Usage: say (or reveal) <words> [/seconds each] [+seconds of pattern], e.g. say I LOVE YOU or say I LOVE YOU /5 +10");
     return;
   }
   wordsLeft = text;                 // check every word before starting
@@ -465,6 +474,7 @@ void sayWords(String text, bool reveal) {
     if (text.endsWith(" ") || text.length() == 0) return;   // the last word was only blanks
   }
   wordsLeft = text;
+  patternAfterWords = after;
   wordHoldMs = seconds * 1000UL;
   drawWord(takeWord());
 }
@@ -481,6 +491,7 @@ void updateWords() {
   }
   if (millis() - wordBusyMs < wordHoldMs) return;
   if (wordsLeft.length()) { drawWord(takeWord()); return; }
+  if (patternAfterWords) { startPattern(patternAfterWords); return; }   // goes back to the time by itself
   wordMode = false;
   for (int b = 1; b <= 4; b++) { sentDigit[b] = -1; lastTry[b] = 0; }
   Serial.println("Back to the time");
@@ -786,7 +797,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s], reveal <words> [/s], led [0-100], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
