@@ -87,6 +87,9 @@
 //                           180 = about 4.1 s per turn, 108 = about 2.5 s, 400 =
 //                           about 9 s (silent). Saved on the Megas.
 //                           The motors grind around 90 - stay away from it.
+//   led [n]     led 10      Colon LED brightness 0-100 % (0 = off). Saved on the ESP32.
+//               led         Show the brightness.
+//                           Always off while a word is showing (word, say, reveal).
 //   a           a           Scan I2C: every Mega that answers, with its board/Mega.
 //   b [b]       b           List the boards and which are connected.
 //               b 2         Switch board 2 connected / not connected (until reset).
@@ -161,6 +164,7 @@
 
 #include <WiFi.h>
 #include <Wire.h>
+#include <Preferences.h>
 #include <time.h>
 #include <sys/time.h>
 #include "secrets.h"                // const char *WIFI_SSID, *WIFI_PASSWORD
@@ -184,6 +188,7 @@ const char *NTP_1 = "pool.ntp.org";
 const char *NTP_2 = "time.google.com";
 
 const unsigned int LED_ON_MS = 500; // colon on for the first half of every second
+const int LED_DEFAULT = 20;         // brightness in % until you set one with led
 
 // ================= I2C =================
 // quiet = don't print if it doesn't answer (the once-a-second retries of a missing board)
@@ -574,15 +579,49 @@ void updateClock() {
   }
 }
 
+// Colon LED, dimmed with PWM: 5 kHz, 12 bits (0-4095)
+int ledPercent = LED_DEFAULT;
+Preferences prefs;                  // settings kept through resets and uploads
+
+void setLed(bool on) {
+  static int last = -1;
+  int duty = 0;
+  if (on && ledPercent > 0) {       // squared, because the eye sees half the light as nearly full
+    duty = 4095L * ledPercent * ledPercent / 10000;
+    if (duty < 1) duty = 1;
+  }
+  if (duty == last) return;
+  last = duty;
+  ledcWrite(LED_PIN, duty);
+}
+
+// led = show the brightness, led 10 = set and save it
+void ledCommand(String arg) {
+  arg.trim();
+  if (arg.length()) {
+    if (!isDigit(arg.charAt(0)) || arg.toInt() > 100) {
+      Serial.println("Usage: led <0-100>, e.g. led 10 (0 = off)");
+      return;
+    }
+    ledPercent = arg.toInt();
+    prefs.putInt("led", ledPercent);
+  }
+  Serial.printf("Colon LED brightness %d %%\n", ledPercent);
+}
+
 // Colon LED locked to the real second (uses the sub-second part of the time)
 void updateLed() {
+  if (wordMode) {                    // word, say, reveal: no colon in a word
+    setLed(false);
+    return;
+  }
   if (!timeValid) {                  // not synced: short blink every 2 s
-    digitalWrite(LED_PIN, (millis() % 2000) < 100);
+    setLed((millis() % 2000) < 100);
     return;
   }
   struct timeval tv;
   gettimeofday(&tv, nullptr);
-  digitalWrite(LED_PIN, (tv.tv_usec / 1000) < LED_ON_MS);
+  setLed((tv.tv_usec / 1000) < LED_ON_MS);
 }
 
 // ================= WIFI =================
@@ -615,8 +654,8 @@ void handleLine(String line) {
     if (line == "@") {
       Serial.printf("Back to the ESP32 (stopped talking to board %d)\n", talkBoard);
       talkBoard = 0;
-    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ")) {   // a Mega would run w, s or r
-      Serial.println("word, say and reveal are ESP32 commands - type @ on its own first");
+    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ") || line.startsWith("led")) {   // a Mega would run w, s, r or l
+      Serial.println("word, say, reveal and led are ESP32 commands - type @ on its own first");
     } else if (line.length()) {
       sendTalkLine(line);
     }
@@ -652,6 +691,10 @@ void handleLine(String line) {
   }
   if (line.startsWith("reveal")) {
     sayWords(line.substring(6), true);
+    return;
+  }
+  if (line.startsWith("led")) {
+    ledCommand(line.substring(3));
     return;
   }
   if (line.startsWith("word")) {
@@ -743,13 +786,15 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s], reveal <words> [/s], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s], reveal <words> [/s], led [0-100], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
 void setup() {
   Serial.begin(115200);
-  pinMode(LED_PIN, OUTPUT);
+  prefs.begin("clock");
+  ledPercent = constrain(prefs.getInt("led", LED_DEFAULT), 0, 100);
+  ledcAttach(LED_PIN, 5000, 12);
   esp_log_level_set("i2c.master", ESP_LOG_NONE);  // the ESP32 library's own "nack" messages
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(100000);
