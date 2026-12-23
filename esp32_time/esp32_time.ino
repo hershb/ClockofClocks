@@ -51,10 +51,15 @@
 //               p 30        Pattern for 30 s, then back to the time.
 //                           It starts about 10 s after p, once every hand has
 //                           reached its box, so all the boards start together.
+//               p 30 10     The same, but keeps showing the time for 10 s first
+//                           (to get to a camera). p 0 10 = no end. p or x cancels.
 //   h [s]       h           Hourly pattern on/off - off at power-up, not saved.
 //               h 45        On, 45 s at every full hour (default 20 s).
 //               h m         TEST: on, every minute instead (h m 10 = 10 s each);
 //                           h m again = back to hourly, h = off.
+//   (midnight)              The pattern also runs for 30 s every midnight, without
+//                           any command. MIDNIGHT_SECONDS below changes it (0 =
+//                           never). x stops it that night, not the next.
 //   x           x           TIME ONLY: stop any pattern, hourly pattern off, and
 //                           send every board its digit (always - doesn't flip
 //                           anything on/off like p and h do).
@@ -279,6 +284,7 @@ bool patternMode = false;           // true = pattern running, time updates held
 unsigned long patternEndMs = 0;     // 0 = until p
 bool hourlyPattern = false;         // h: pattern on the hour (off at power-up)
 unsigned int hourlySeconds = 20;
+const unsigned int MIDNIGHT_SECONDS = 30;   // pattern every midnight, always on (0 = never)
 int lastHourlyHour = -1;           // hour*60 + minute of the last one, so it runs once
 bool hourlyEveryMinute = false;     // h m: test - every minute instead of every hour
 int sentDigit[5] = { -1, -1, -1, -1, -1 };    // digit each board last accepted (-1 = send now)
@@ -292,8 +298,11 @@ const unsigned long PATTERN_WAIT_MS = 10500;
 bool patternWaiting = false;        // o sent, p still to come
 unsigned long patternGoMs = 0;
 unsigned int patternSeconds = 0;
+bool patternDelayed = false;        // p 30 10: still showing the time, pattern to come
+unsigned long patternDelayMs = 0;   // when the hands may start moving
 void startPattern(unsigned int seconds) {
   patternMode = true;
+  patternDelayed = false;
   patternEndMs = 0;                 // set when the pattern really starts
   patternSeconds = seconds;
   sendToBoards(0, 'C', 'o');        // six boxes (this also pauses)...
@@ -304,6 +313,7 @@ void startPattern(unsigned int seconds) {
 
 // Starts every board together once all the hands have had time to reach the boxes
 void updatePattern() {
+  if (patternDelayed && (long)(millis() - patternDelayMs) >= 0) startPattern(patternSeconds);
   if (!patternMode) { patternWaiting = false; return; }   // stopped while waiting (p, x)
   if (!patternWaiting || (long)(millis() - patternGoMs) < 0) return;
   patternWaiting = false;
@@ -354,6 +364,7 @@ void printTime() {
   if (patternMode) Serial.println("  pattern running (time updates held)");
   Serial.printf("  hourly pattern %s (%u s)%s\n", hourlyPattern ? "ON" : "off", hourlySeconds,
                 hourlyEveryMinute ? " - every minute (test)" : "");
+  if (MIDNIGHT_SECONDS > 0) Serial.printf("  midnight pattern ON (%u s)\n", MIDNIGHT_SECONDS);
   printBoards();
 }
 
@@ -365,10 +376,18 @@ void updateClock() {
   if (!timeValid) { timeValid = true; Serial.print("Time synced: "); printTime(); }
 
   int nowKey = t.tm_hour * 60 + t.tm_min;
-  if (hourlyPattern && !patternMode && (t.tm_min == 0 || hourlyEveryMinute) && nowKey != lastHourlyHour) {
-    lastHourlyHour = nowKey;
-    Serial.printf("%02d:%02d  %s pattern\n", t.tm_hour, t.tm_min, hourlyEveryMinute ? "every-minute (test)" : "hourly");
-    startPattern(hourlySeconds);
+  if (nowKey != lastHourlyHour) {
+    lastHourlyHour = -1;            // that minute is over, so the same time tomorrow counts again
+    bool midnight = MIDNIGHT_SECONDS > 0 && nowKey == 0;
+    bool hourly = hourlyPattern && (t.tm_min == 0 || hourlyEveryMinute);
+    if (midnight || hourly) {
+      lastHourlyHour = nowKey;      // once only, also if a pattern is already running
+      if (!patternMode) {
+        Serial.printf("%02d:%02d  %s pattern\n", t.tm_hour, t.tm_min,
+                      midnight ? "midnight" : hourlyEveryMinute ? "every-minute (test)" : "hourly");
+        startPattern(midnight ? MIDNIGHT_SECONDS : hourlySeconds);
+      }
+    }
   }
   if (patternMode) {
     if (patternEndMs && (long)(millis() - patternEndMs) >= 0) stopPattern();
@@ -503,6 +522,7 @@ void handleLine(String line) {
   }
   else if (cmd == 'x') {            // time only - same result whatever state things were in
     patternMode = false;
+    patternDelayed = false;
     patternEndMs = 0;
     hourlyPattern = false;
     hourlyEveryMinute = false;
@@ -510,7 +530,19 @@ void handleLine(String line) {
     Serial.println("Time only: pattern stopped, hourly pattern off, sending every board its digit");
   }
   else if (cmd == 'p') {
+    int sp = arg.indexOf(' ');
+    int wait = sp > 0 ? arg.substring(sp + 1).toInt() : 0;
     if (patternMode) stopPattern();
+    else if (patternDelayed) {
+      patternDelayed = false;
+      Serial.println("Pattern cancelled");
+    }
+    else if (wait > 0) {            // keep showing the time for a while first
+      patternDelayed = true;
+      patternSeconds = arg.toInt();
+      patternDelayMs = millis() + wait * 1000UL;
+      Serial.printf("The hands start moving in %d s (p or x cancels)\n", wait);
+    }
     else startPattern(arg.toInt());
   }
   else if (cmd == 'h') {
@@ -536,7 +568,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s], h [s], h m [s], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
