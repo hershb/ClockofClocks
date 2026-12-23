@@ -35,12 +35,12 @@
 //   l            this board's position (Mega 1): l 1-4 = hour tens, hour units,
 //                minute tens, minute units - sets its I2C address 0x13-0x10, saved
 //   q            pattern + digit speeds: q 180 = pattern, q 180 120 = pattern + digits,
-//                q d = defaults (saved; homing speed is fixed)
+//                q 400 400 400 = + homing/calibration (then c, h); q d = defaults (saved)
 //   e            show which clocks are fitted (h c v x s t w skip the rest)
 //   e 1 3        only clocks 1 and 3 are fitted - saved in EEPROM; e all = every clock.
 //                Clock numbers are the display's (13-24 on Mega 2); set each Mega on its own USB
 //   r 80         set the speed of the w, v and x tests (us per step, smaller =
-//                faster; homing uses STEP_DELAY_US). Not saved.
+//                faster; homing uses q's homing speed). Not saved.
 //   t            test every hand in turn: should turn CW from UP to RIGHT
 //   t 5          test hand 5 only
 //   s            sensor monitor (any key to stop)
@@ -331,7 +331,7 @@ const unsigned int STEP_DELAY_US = REV3_SPEED_US;          // homing + calibrati
 #else
 const unsigned int STEP_DELAY_US = 200 / SPEED_FACTOR;  // homing + calibration - quietest speed (smaller = faster)
 #endif
-const unsigned long TICK_US = STEP_DELAY_US * 2UL;
+#define TICK_US (homeSpeedUs * 2UL)  // homing + calibration tick - q can change homeSpeedUs
 
 #if PCB_REV3
 const unsigned int PATTERN_STEP_DELAY_US = REV3_SPEED_US;  // shapes, digits and jog
@@ -343,8 +343,9 @@ const unsigned int PATTERN_STEP_DELAY_US = 200 / SPEED_FACTOR;  // shapes, jog a
 const unsigned int SPIN_STEP_DELAY_US = 300 / SPEED_FACTOR;     // the running pattern (p) - bigger = slower
 #endif
 // What's actually used - q changes these while running (see SPEEDS YOU CAN CHANGE)
-unsigned int patternSpeedUs = SPIN_STEP_DELAY_US;  // the running pattern
 unsigned int shapeSpeedUs = PATTERN_STEP_DELAY_US;  // digits, shapes, jog
+unsigned int homeSpeedUs = STEP_DELAY_US;           // homing + calibration (change = recalibrate)
+unsigned int patternSpeedUs = SPIN_STEP_DELAY_US;  // the running pattern
 #define PATTERN_TICK_US (shapeSpeedUs * 2UL)
 
 const long HOME_MAX_STEPS = STEPS_PER_REV * 2;  // give up after 2 turns
@@ -628,10 +629,12 @@ void positionCommand(String args) {
 // ================= SPEEDS YOU CAN CHANGE (q) =================
 // 2026-12-16: the pattern speed and the digit/shape speed can be changed while
 // running with q (the ESP32's q sends it to every Mega). Saved in EEPROM.
-// Homing and calibration stay at STEP_DELAY_US - calibration only holds at that speed.
+// 2026-12-20: homing/calibration speed too (third value). Calibration only holds at
+// the speed it was done at, so after changing it: c, then h.
 //   q              show both speeds
 //   q 180          pattern speed (us per half-step, bigger = slower)
 //   q 180 120      pattern speed, then digit/shape speed
+//   q 400 400 400  pattern, digit/shape, then homing/calibration speed
 //   q d            back to the sketch's defaults
 const int SPEED_EEPROM_ADDR = 230;  // after the board position (220-224)
 const uint32_t SPEED_MAGIC = 0x5BEED001;
@@ -639,6 +642,7 @@ struct SpeedData {
   uint32_t magic;
   uint16_t pattern;
   uint16_t shape;
+  uint16_t home;  // added 2026-12-20 - older saves read 0xFFFF here = default
 };
 const unsigned int SPEED_MIN_US = 40, SPEED_MAX_US = 2000;
 
@@ -648,6 +652,7 @@ void loadSpeeds() {
   if (d.magic != SPEED_MAGIC) return;  // never set - keep the defaults
   if (d.pattern >= SPEED_MIN_US && d.pattern <= SPEED_MAX_US) patternSpeedUs = d.pattern;
   if (d.shape >= SPEED_MIN_US && d.shape <= SPEED_MAX_US) shapeSpeedUs = d.shape;
+  if (d.home >= SPEED_MIN_US && d.home <= SPEED_MAX_US) homeSpeedUs = d.home;
 }
 
 void printSpeed(const __FlashStringHelper *name, unsigned int us) {
@@ -661,32 +666,46 @@ void printSpeed(const __FlashStringHelper *name, unsigned int us) {
 void printSpeeds() {
   printSpeed(F("Pattern speed: "), patternSpeedUs);
   printSpeed(F("Digit/shape speed: "), shapeSpeedUs);
-  printSpeed(F("Homing speed (fixed): "), STEP_DELAY_US);
+  printSpeed(F("Homing/calibration speed: "), homeSpeedUs);
 }
 
 void speedCommand(String args) {
   args.trim();
   if (args.length()) {
+    unsigned int oldHome = homeSpeedUs;
     if (args == "d") {
       patternSpeedUs = SPIN_STEP_DELAY_US;
       shapeSpeedUs = PATTERN_STEP_DELAY_US;
+      homeSpeedUs = STEP_DELAY_US;
     } else {
-      int sp = args.indexOf(' ');
-      long p = args.toInt();
-      long s = sp > 0 ? args.substring(sp + 1).toInt() : 0;
-      if (p < SPEED_MIN_US || p > SPEED_MAX_US || (sp > 0 && (s < SPEED_MIN_US || s > SPEED_MAX_US))) {
-        Serial.println(F("Usage: q <pattern us> [digit us]  (40-2000, bigger = slower), q d = defaults"));
-        return;
+      long v[3] = { 0, 0, 0 };  // pattern, digit/shape, homing - 0 = not given
+      int n = 0;
+      String rest = args;
+      while (rest.length() && n < 3) {
+        v[n++] = rest.toInt();
+        int sp = rest.indexOf(' ');
+        if (sp < 0) break;
+        rest = rest.substring(sp + 1);
+        rest.trim();
       }
-      patternSpeedUs = p;
-      if (sp > 0) shapeSpeedUs = s;
+      for (int i = 0; i < n; i++)
+        if (v[i] < SPEED_MIN_US || v[i] > SPEED_MAX_US) {
+          Serial.println(F("Usage: q <pattern us> [digit us] [homing us]  (40-2000, bigger = slower), q d = defaults"));
+          return;
+        }
+      patternSpeedUs = v[0];
+      if (n > 1) shapeSpeedUs = v[1];
+      if (n > 2) homeSpeedUs = v[2];
     }
     SpeedData d;
     d.magic = SPEED_MAGIC;
     d.pattern = patternSpeedUs;
     d.shape = shapeSpeedUs;
+    d.home = homeSpeedUs;
     EEPROM.put(SPEED_EEPROM_ADDR, d);
     Serial.print(F("Saved. "));
+    if (homeSpeedUs != oldHome)
+      Serial.println(F("Homing speed CHANGED - the calibration was done at the old speed: type c, then h"));
   }
   printSpeeds();
 }

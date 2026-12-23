@@ -18,7 +18,7 @@
 // - A board's position is stored IN ITS MEGA 1 (EEPROM), set with l (see below).
 //   Mega 1 tells its Mega 2 at power-up and after l. Calibration and the fitted
 //   list are also stored in each Mega, so they move with the Mega if you swap one.
-// - boardConnected[] below says which boards are wired up (now: 2, 3 and 4). The
+// - boardConnected[] below says which boards are wired up (now: all four). The
 //   ESP32 only sends to those. b switches one on/off until the next reset.
 // - The scan (a) labels each address from this table - it can't see which board
 //   is physically where. To check: d 3 8 should draw 8 on the minute-tens board.
@@ -53,15 +53,20 @@
 //               h 45        On, 45 s at every full hour (default 20 s).
 //               h m         TEST: on, every minute instead (h m 10 = 10 s each);
 //                           h m again = back to hourly, h = off.
-//   q [p] [d]   q           Show the speeds of both Megas of every board, labelled
+//   x           x           TIME ONLY: stop any pattern, hourly pattern off, and
+//                           send every board its digit (always - doesn't flip
+//                           anything on/off like p and h do).
+//   q [p] [d] [h] q         Show the speeds of both Megas of every board, labelled
 //                           [board.mega], e.g. [3.2] = board 3, Mega 2.
 //               q 220       Pattern speed 220 on every Mega.
 //               q 220 140   Pattern 220, digits/shapes 140.
-//               q d         Back to the sketch defaults (pattern 180, digits 108).
+//               q 400 400 400  Pattern, digits AND homing/calibration 400. A new
+//                           homing speed needs a recalibration: c c, then c h.
+//               q d         Back to the sketch defaults (pattern 180, digits and
+//                           homing 108).
 //                           Numbers = microseconds per half-step: bigger = slower.
-//                           180 = about 4.1 s per turn, 108 = about 2.5 s. Saved on
-//                           the Megas. Homing is fixed at 108 (calibration only
-//                           holds at that speed), so no recalibration is needed.
+//                           180 = about 4.1 s per turn, 108 = about 2.5 s, 400 =
+//                           about 9 s (silent). Saved on the Megas.
 //                           The motors grind around 90 - stay away from it.
 //   a           a           Scan I2C: every Mega that answers, with its board/Mega.
 //   b [b]       b           List the boards and which are connected.
@@ -123,6 +128,8 @@
 //   "Mega 0x11 didn't answer (error 2)"  nothing at that address: board not
 //        connected (b), its SDA/SCL/GND wire, or its Mega 1 isn't position 3 -
 //        scan with a to see which addresses answer.
+//   "Board 2 (hour units) isn't answering"  the same, from the automatic time
+//        updates: printed once, retried silently, "answering again" when it's back.
 //   "Not homed - type h first"  (from a Mega in @ mode)  send h.
 //   "Not calibrated yet"  f, set the hands, c.
 //   "Speed warning: ..."  the Mega can't step that fast - use a bigger q value.
@@ -147,8 +154,8 @@ const int LED_PIN = 5;              // colon LED (5 = the on-board LED on the Sp
 // Board positions 1-4 (index 0 unused)
 const uint8_t BOARD_ADDR[5] = { 0, 0x13, 0x12, 0x11, 0x10 };
 const char *const BOARD_NAME[5] = { "", "hour tens", "hour units", "minute tens", "minute units" };
-// Which boards are wired up. An unconnected board would print "didn't answer" every second.
-bool boardConnected[5] = { false, false, true, true, true };    // hour units + minute tens + minute units
+// Which boards are wired up. One that doesn't answer is reported once, then retried silently.
+bool boardConnected[5] = { false, true, true, true, true };     // all four boards
 
 const bool HOUR_24 = true;          // false = 12-hour clock (1-12)
 
@@ -160,12 +167,13 @@ const char *NTP_2 = "time.google.com";
 const unsigned int LED_ON_MS = 500; // colon on for the first half of every second
 
 // ================= I2C =================
-bool sendToMega(uint8_t addr, char type, uint8_t value) {
+// quiet = don't print if it doesn't answer (the once-a-second retries of a missing board)
+bool sendToMega(uint8_t addr, char type, uint8_t value, bool quiet = false) {
   Wire.beginTransmission(addr);
   Wire.write((uint8_t)type);
   Wire.write(value);
   uint8_t err = Wire.endTransmission();
-  if (err) {
+  if (err && !quiet) {
     Serial.printf("Mega 0x%02X didn't answer (error %u)\n", addr, err);
   }
   return err == 0;
@@ -351,7 +359,14 @@ void updateClock() {
     if (digit == sentDigit[b]) continue;
     if (lastTry[b] && millis() - lastTry[b] < 1000) continue;   // retry at most once a second
     lastTry[b] = millis();
-    if (sendToMega(BOARD_ADDR[b], 'D', digit)) {
+    // A missing board is reported once, then retried silently until it answers
+    static bool missing[5] = { false };
+    bool ok = sendToMega(BOARD_ADDR[b], 'D', digit, true);
+    if (!ok && !missing[b])
+      Serial.printf("Board %d (%s) isn't answering - still trying, but won't say so again\n", b, BOARD_NAME[b]);
+    if (ok && missing[b]) Serial.printf("Board %d (%s) is answering again\n", b, BOARD_NAME[b]);
+    missing[b] = !ok;
+    if (ok) {
       sentDigit[b] = digit;
       Serial.printf("%02d:%02d  board %d (%s) digit %d\n", t.tm_hour, t.tm_min, b, BOARD_NAME[b], digit);
     }
@@ -464,6 +479,14 @@ void handleLine(String line) {
   else if (cmd == 'q') {
     sendToAllMegas(arg.length() ? "q " + arg : String("q"));
   }
+  else if (cmd == 'x') {            // time only - same result whatever state things were in
+    patternMode = false;
+    patternEndMs = 0;
+    hourlyPattern = false;
+    hourlyEveryMinute = false;
+    for (int b = 1; b <= 4; b++) { sentDigit[b] = -1; lastTry[b] = 0; }   // a digit stops each board's pattern
+    Serial.println("Time only: pattern stopped, hourly pattern off, sending every board its digit");
+  }
   else if (cmd == 'p') {
     if (patternMode) stopPattern();
     else startPattern(arg.toInt());
@@ -491,13 +514,14 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us], p [s], h [s], h m [s], @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s], h [s], h m [s], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
+  esp_log_level_set("i2c.master", ESP_LOG_NONE);  // the ESP32 library's own "nack" messages
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(100000);
 
