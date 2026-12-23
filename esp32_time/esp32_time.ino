@@ -49,6 +49,8 @@
 //                           pattern runs and the time updates are held. p again =
 //                           stop, every board gets its current digit straight away.
 //               p 30        Pattern for 30 s, then back to the time.
+//                           It starts about 10 s after p, once every hand has
+//                           reached its box, so all the boards start together.
 //   h [s]       h           Hourly pattern on/off - off at power-up, not saved.
 //               h 45        On, 45 s at every full hour (default 20 s).
 //               h m         TEST: on, every minute instead (h m 10 = 10 s each);
@@ -282,12 +284,32 @@ bool hourlyEveryMinute = false;     // h m: test - every minute instead of every
 int sentDigit[5] = { -1, -1, -1, -1, -1 };    // digit each board last accepted (-1 = send now)
 unsigned long lastTry[5] = { 0, 0, 0, 0, 0 };
 
+// 2026-12-23: p used to follow o straight away, so each Mega started the pattern as
+// soon as ITS hands reached the boxes and the halves ran out of step. Now every Mega
+// gets there first. One full turn at q's digit speed 400 is 9.2 s - for a slower
+// digit speed make this longer (ms = digit speed x 23 + 1300).
+const unsigned long PATTERN_WAIT_MS = 10500;
+bool patternWaiting = false;        // o sent, p still to come
+unsigned long patternGoMs = 0;
+unsigned int patternSeconds = 0;
 void startPattern(unsigned int seconds) {
   patternMode = true;
-  patternEndMs = seconds ? millis() + seconds * 1000UL : 0;
+  patternEndMs = 0;                 // set when the pattern really starts
+  patternSeconds = seconds;
   sendToBoards(0, 'C', 'o');        // six boxes (this also pauses)...
-  sendToBoards(0, 'C', 'p');        // ...then run - the Megas queue both
-  if (seconds) Serial.printf("Pattern for %u s, then back to the time\n", seconds);
+  patternWaiting = true;            // ...then updatePattern() sends p to every board
+  patternGoMs = millis() + PATTERN_WAIT_MS;
+  Serial.printf("Hands going to the six boxes - pattern starts in %.1f s\n", PATTERN_WAIT_MS / 1000.0);
+}
+
+// Starts every board together once all the hands have had time to reach the boxes
+void updatePattern() {
+  if (!patternMode) { patternWaiting = false; return; }   // stopped while waiting (p, x)
+  if (!patternWaiting || (long)(millis() - patternGoMs) < 0) return;
+  patternWaiting = false;
+  sendToBoards(0, 'C', 'p');
+  patternEndMs = patternSeconds ? millis() + patternSeconds * 1000UL : 0;
+  if (patternSeconds) Serial.printf("Pattern for %u s, then back to the time\n", patternSeconds);
   else Serial.println("Pattern running - p to go back to the time");
 }
 
@@ -532,6 +554,7 @@ void setup() {
 
 void loop() {
   connectWiFi();
+  updatePattern();
   updateClock();
   updateLed();
   pollTalkBoard();
