@@ -68,6 +68,8 @@
 //                           the time. No end mark needed. x stops it.
 //               say I LOVE YOU /5  The same, 5 s each.
 //               say I_AM GLAD  _ keeps short words together: I AM, then GLAD.
+//   reveal <words>  reveal I_AM IN__ LOVE   Like say, but the last word comes up
+//                           one letter at a time: L, LO, LOV, LOVE. /5 works too.
 //                           The seconds count from when all the hands have arrived.
 //                           Needs the 2026-12-23 sketches on the Megas.
 //   x           x           TIME ONLY: stop any pattern or word, hourly pattern off, and
@@ -420,8 +422,23 @@ String takeWord() {                 // removes and returns the first of wordsLef
   return w;
 }
 
-// say I LOVE YOU, say I LOVE YOU /5
-void sayWords(String text) {
+// The steps that reveal a word: LOVE -> "L___ LO__ LOV_ LOVE"
+String revealSteps(String w) {
+  if (w.length() < 3) w = "_" + w;  // 1 or 2 letters: in the middle, as drawWord does
+  while (w.length() < 4) w += '_';
+  String steps = "";
+  for (int n = 1; n <= 4; n++) {
+    if (w.charAt(n - 1) == '_') continue;     // a blank adds nothing new
+    String step = w.substring(0, n);
+    while (step.length() < 4) step += '_';
+    if (steps.length()) steps += ' ';
+    steps += step;
+  }
+  return steps;
+}
+
+// say I LOVE YOU, say I LOVE YOU /5; reveal = the last word comes up letter by letter
+void sayWords(String text, bool reveal) {
   text.trim();
   text.toUpperCase();
   unsigned int seconds = SAY_SECONDS;
@@ -432,11 +449,16 @@ void sayWords(String text) {
     text.trim();
   }
   if (text.length() == 0) {
-    Serial.println("Usage: say <words> [/seconds each], e.g. say I LOVE YOU or say I LOVE YOU /5");
+    Serial.println("Usage: say (or reveal) <words> [/seconds each], e.g. say I LOVE YOU or say I LOVE YOU /5");
     return;
   }
   wordsLeft = text;                 // check every word before starting
   while (wordsLeft.length()) if (!wordOK(takeWord())) { wordsLeft = ""; return; }
+  if (reveal) {
+    int last = text.lastIndexOf(' ') + 1;     // 0 if there's only one word
+    text = text.substring(0, last) + revealSteps(text.substring(last));
+    if (text.endsWith(" ") || text.length() == 0) return;   // the last word was only blanks
+  }
   wordsLeft = text;
   wordHoldMs = seconds * 1000UL;
   drawWord(takeWord());
@@ -593,8 +615,8 @@ void handleLine(String line) {
     if (line == "@") {
       Serial.printf("Back to the ESP32 (stopped talking to board %d)\n", talkBoard);
       talkBoard = 0;
-    } else if (line.startsWith("word ") || line.startsWith("say ")) {   // a Mega would run w or s
-      Serial.println("word and say are ESP32 commands - type @ on its own first");
+    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ")) {   // a Mega would run w, s or r
+      Serial.println("word, say and reveal are ESP32 commands - type @ on its own first");
     } else if (line.length()) {
       sendTalkLine(line);
     }
@@ -625,7 +647,11 @@ void handleLine(String line) {
     return;
   }
   if (line.startsWith("say")) {
-    sayWords(line.substring(3));
+    sayWords(line.substring(3), false);
+    return;
+  }
+  if (line.startsWith("reveal")) {
+    sayWords(line.substring(6), true);
     return;
   }
   if (line.startsWith("word")) {
@@ -717,7 +743,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s], reveal <words> [/s], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
