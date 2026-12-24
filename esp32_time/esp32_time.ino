@@ -9,6 +9,18 @@
 // secrets.h is not committed to GitHub). Time zone: TIME_ZONE below. 24-hour or
 // 12-hour: HOUR_24 below.
 //
+// SHAPES AND PATTERNS: the digits, letters and patterns are in shapes.h - change or add them
+// there and upload only this sketch. If a Mega has a sketch from before 2026-12-25, its board
+// falls back to the digits and letters stored in the Megas, and every board to their pattern.
+//
+// ========================= WEB PAGE AND UPLOADS OVER WIFI ======================
+// - Web page: http://clockofclocks.local or the address t shows, from a phone or PC on
+//   the same network. Type any command below into it; it shows what the Serial Monitor
+//   shows. No password: anyone on the network can use it.
+// - Uploads over WiFi (OTA): needs a line  #define OTA_PASSWORD "..."  in secrets.h and
+//   one upload by USB. Then: Tools > Port > clockofclocks at <address>, and Upload. The
+//   IDE asks for that password. The Serial Monitor doesn't work on that port - use the page.
+//
 // ============================ BOARDS AND ADDRESSES ============================
 //   Board  Digit          Mega 1  Mega 2   Seen from the front, left to right:
 //     1    hour tens       0x13    0x23      1  2  :  3  4
@@ -45,14 +57,17 @@
 //                             c o  pattern start c p  pattern run / pause
 //                             c m  show (0-5, pattern, 6-9) - blocks that board
 //                           Careful: c 3 on its own sends the letter '3' = digit 3.
-//   p [s]       p           Pattern on every board: hands go to the six boxes, the
+//   p [s]       p           Pattern on every board: hands go to its start shape, the
 //                           pattern runs and the time updates are held. p again =
 //                           stop, every board gets its current digit straight away.
 //               p 30        Pattern for 30 s, then back to the time.
 //                           It starts 5 s after p, or later, once every hand has
-//                           reached its box, so all the boards start together.
+//                           reached its place, so all the boards start together.
 //               p 30 10     The same, but keeps showing the time for 10 s first
 //                           (to get to a camera). p 0 10 = no end. p or x cancels.
+//   pat         pat         List the patterns in shapes.h and which one is used.
+//               pat wave    Use the pattern "wave" from now on, for p, h, midnight and
+//                           say ... +10. Saved. A running pattern isn't changed.
 //   h [s]       h           Hourly pattern on/off - off at power-up, not saved.
 //               h 45        On, 45 s at every full hour (default 20 s).
 //               h m         TEST: on, every minute instead (h m 10 = 10 s each);
@@ -171,12 +186,18 @@
 //         at once, and not from a Mega's 3V3 - too weak for WiFi).
 
 #include <WiFi.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include <ArduinoOTA.h>
 #include <Wire.h>
 #include <Preferences.h>
 #include <time.h>
 #include <sys/time.h>
 #include "display.h"                // the round display with the second hand
-#include "secrets.h"                // const char *WIFI_SSID, *WIFI_PASSWORD
+#include "shapes.h"                 // the digits, letters and patterns
+#include "webpage.h"                // the command page
+#include "secrets.h"                // const char *WIFI_SSID, *WIFI_PASSWORD, #define OTA_PASSWORD
+#include "console.h"                // last: from here Serial also goes to the web page
 
 // ================= SETTINGS =================
 const int SDA_PIN = 21;
@@ -199,6 +220,10 @@ const char *NTP_2 = "time.google.com";
 const unsigned int LED_ON_MS = 500; // colon on for the first half of every second
 const int LED_DEFAULT = 20;         // brightness in % until you set one with led
 
+Preferences prefs;                  // settings kept through resets and uploads
+
+const char *HOST_NAME = "clockofclocks";     // http://clockofclocks.local and the IDE's port list
+
 // ================= I2C =================
 // quiet = don't print if it doesn't answer (the once-a-second retries of a missing board)
 bool sendToMega(uint8_t addr, char type, uint8_t value, bool quiet = false) {
@@ -212,13 +237,68 @@ bool sendToMega(uint8_t addr, char type, uint8_t value, bool quiet = false) {
   return err == 0;
 }
 
+// ================= SHAPES (shapes.h) =================
+// Messages longer than two bytes, tried three times
+bool sendBytes(uint8_t addr, const uint8_t *data, int n) {
+  for (int k = 0; k < 3; k++) {
+    Wire.beginTransmission(addr);
+    Wire.write(data, n);
+    if (Wire.endTransmission() == 0) return true;
+    delay(2);
+  }
+  return false;
+}
+
+// Can this Mega take shapes and patterns? 1 = yes, 0 = older sketch, -1 = not answering
+int megaShapes(uint8_t addr) {
+  if (!sendToMega(addr, 'S', 1, true) || Wire.requestFrom((int)addr, 1) == 0) return -1;
+  return Wire.read() == 0xA1 ? 1 : 0;
+}
+
+// Sends one board's 48 angles, half to each Mega. keepOn = motors stay on (a pattern follows).
+bool sendShape(int b, const float *angle, bool keepOn) {
+  bool ok = true;
+  for (int m = 0; m < 2; m++) {
+    uint8_t msg[28] = { 'A', (uint8_t)(keepOn ? 4 : 0), 0, 0 };   // clockwise, at q's digit speed
+    for (int i = 0; i < 24; i++) msg[4 + i] = (lroundf(angle[m * 24 + i] / 1.5f) % 240 + 240) % 240;
+    if (!sendBytes(BOARD_ADDR[b] + m * 0x10, msg, sizeof(msg))) ok = false;
+  }
+  return ok;
+}
+
+const Char *findChar(char c) {
+  for (int i = 0; i < CHAR_COUNT; i++) if (CHARS[i].c == c) return &CHARS[i];
+  return nullptr;
+}
+
+// Draws a digit, a letter or _ (blank) on one board: from shapes.h, or if one of its Megas
+// has an older sketch (or doesn't answer), the one stored in the Megas
+bool drawChar(int b, char c, bool quiet = false) {
+  const Char *g = findChar(c);
+  if (g && megaShapes(BOARD_ADDR[b]) == 1 && megaShapes(BOARD_ADDR[b] + 0x10) == 1) {
+    float angle[HANDS];
+    for (int i = 0; i < HANDS; i++) angle[i] = g->angle[i];
+    if (sendShape(b, angle, false)) return true;
+    if (!quiet) Serial.printf("Board %d didn't take the shape\n", b);
+    return false;
+  }
+  if (c >= '0' && c <= '9') return sendToMega(BOARD_ADDR[b], 'D', c - '0', quiet);   // Mega 1 tells Mega 2
+  if (c != '_' && (c < 'A' || c > 'Z')) {
+    if (!quiet) Serial.printf("Board %d can't show %c - upload the new sketches to its Megas\n", b, c);
+    return false;
+  }
+  bool top = sendToMega(BOARD_ADDR[b], 'L', c, quiet);
+  return sendToMega(BOARD_ADDR[b] + 0x10, 'L', c, quiet) && top;
+}
+
 // Sends to one board (1-4) or, with board 0, to every connected board
 void sendToBoards(int board, char type, uint8_t value) {
   for (int b = 1; b <= 4; b++) {
     if (board ? b != board : !boardConnected[b]) continue;
-    if (sendToMega(BOARD_ADDR[b], type, value)) {
-      if (type == 'D') Serial.printf("Board %d (%s): sent digit %d\n", b, BOARD_NAME[b], value);
-      else Serial.printf("Board %d (%s): sent command %c\n", b, BOARD_NAME[b], value);
+    if (type == 'D') {
+      if (drawChar(b, '0' + value)) Serial.printf("Board %d (%s): sent digit %d\n", b, BOARD_NAME[b], value);
+    } else if (sendToMega(BOARD_ADDR[b], type, value)) {
+      Serial.printf("Board %d (%s): sent command %c\n", b, BOARD_NAME[b], value);
     }
   }
 }
@@ -331,16 +411,93 @@ bool patternWaiting = false;        // o sent, p still to come
 unsigned int patternSeconds = 0;
 bool patternDelayed = false;        // p 30 10: still showing the time, pattern to come
 unsigned long patternDelayMs = 0;   // when the hands may start moving
+int patternChosen = 0;              // which of PATTERNS (pat)
+int patternSent = 0;                // the one the boards have now
+bool patternFromHere = false;       // true = sent from shapes.h, false = the one in the Megas
+const int MAX_STAGES = 16;          // as in the Mega sketches
+
+// Checks a pattern from shapes.h, so a typing mistake is reported and not run
+bool patternOK(const Pattern &p) {
+  const char *wrong = nullptr;
+  if (p.stageCount < 1 || p.stageCount > MAX_STAGES) wrong = "it needs 1 to 16 stages";
+  for (int i = 0; i < p.stageCount && !wrong; i++) {
+    const PatternStage &s = p.stages[i];
+    float most = 0;
+    for (int b = 0; b < 4; b++) for (int h = 0; h < HANDS; h++) most = max(most, fabsf(s.turn[b][h]));
+    if (s.times < 1 || s.times > 255) wrong = "times must be 1 to 255";
+    else if (s.speedUs && (s.speedUs < 40 || s.speedUs > 2000)) wrong = "speed must be 0 or 40 to 2000";
+    else if (most > 190 || most < 1.5) wrong = "a stage's largest turn must be 1.5 to 190 deg";
+  }
+  if (wrong) Serial.printf("Pattern %s in shapes.h can't run: %s\n", p.name, wrong);
+  return !wrong;
+}
+
+// Sends the start shape and all the stages to every connected board. The Megas keep the
+// stages until they're told to go, so nothing has to be sent while the hands turn.
+void sendPattern(const Pattern &p) {
+  for (int b = 1; b <= 4; b++)
+    if (boardConnected[b] && !sendShape(b, p.start[b - 1], true)) Serial.printf("Board %d didn't take the start shape\n", b);
+  for (int i = 0; i < p.stageCount; i++) {
+    const PatternStage &s = p.stages[i];
+    int span = 0;                   // the largest turn on any board: every Mega takes that long
+    for (int b = 0; b < 4; b++) for (int h = 0; h < HANDS; h++) span = max(span, (int)lroundf(fabsf(s.turn[b][h]) / 1.5f));
+    for (int b = 1; b <= 4; b++) {
+      for (int m = 0; m < 2 && boardConnected[b]; m++) {
+        uint8_t msg[30] = { 'M', (uint8_t)i, (uint8_t)s.times, (uint8_t)span, (uint8_t)(s.speedUs & 0xFF), (uint8_t)(s.speedUs >> 8) };
+        for (int h = 0; h < 24; h++) msg[6 + h] = (uint8_t)(int8_t)lroundf(s.turn[b - 1][m * 24 + h] / 1.5f);
+        if (!sendBytes(BOARD_ADDR[b] + m * 0x10, msg, sizeof(msg))) Serial.printf("Board %d Mega %d didn't take stage %d\n", b, m + 1, i + 1);
+      }
+    }
+  }
+}
+
+// true if no connected Mega has an older sketch (one that doesn't answer doesn't count)
+bool allMegasTakeShapes() {
+  bool all = true;
+  for (int b = 1; b <= 4; b++) {
+    for (int m = 0; m < 2 && boardConnected[b]; m++) {
+      if (megaShapes(BOARD_ADDR[b] + m * 0x10) != 0) continue;
+      Serial.printf("Board %d Mega %d has an older sketch\n", b, m + 1);
+      all = false;
+    }
+  }
+  return all;
+}
+
+// pat = list the patterns, pat wave = use that one from now on
+void patCommand(String arg) {
+  arg.trim();
+  arg.toLowerCase();
+  int found = -1;
+  for (int i = 0; i < PATTERN_COUNT; i++) if (arg == PATTERNS[i].name) found = i;
+  if (arg.length() && found < 0) Serial.printf("There is no pattern %s\n", arg.c_str());
+  if (found >= 0 && patternOK(PATTERNS[found])) {
+    patternChosen = found;
+    prefs.putString("pat", PATTERNS[found].name);
+  }
+  for (int i = 0; i < PATTERN_COUNT; i++)
+    Serial.printf("  %c %-10s %s\n", i == patternChosen ? '*' : ' ', PATTERNS[i].name, PATTERNS[i].what);
+  Serial.println("  (* = used by p, h, midnight and + after words)");
+}
+
 void startPattern(unsigned int seconds) {
   patternMode = true;
   wordMode = false;                 // the pattern takes over from a word
   patternDelayed = false;
   patternEndMs = 0;                 // set when the pattern really starts
   patternSeconds = seconds;
-  sendToBoards(0, 'C', 'o');        // six boxes (this also pauses)...
-  patternWaiting = true;            // ...then updatePattern() sends p to every board
+  const Pattern &pattern = PATTERNS[patternChosen];
+  patternFromHere = patternOK(pattern) && allMegasTakeShapes();
+  patternSent = patternChosen;
+  if (patternFromHere) sendPattern(pattern);   // the hands go to the start shape...
+  else {
+    Serial.println("Using the pattern stored in the Megas");
+    sendToBoards(0, 'C', 'o');      // six boxes (this also pauses)...
+  }
+  patternWaiting = true;            // ...then updatePattern() starts every board
   patternSentMs = patternBusyMs = wordSentMs = millis();
-  Serial.printf("Hands going to the six boxes - pattern starts in %lu s, or when they have all arrived\n", PATTERN_WAIT_MS / 1000);
+  Serial.printf("Pattern %s: starts in %lu s, or when the hands have all arrived\n",
+                patternFromHere ? pattern.name : "boxes", PATTERN_WAIT_MS / 1000);
 }
 
 // Starts every board together once all the hands have had time to reach the boxes
@@ -356,15 +513,23 @@ void updatePattern() {
     if (millis() - patternSentMs < PATTERN_WAIT_MS) return;
   }
   patternWaiting = false;
-  sendToBoards(0, 'C', 'p');
+  if (patternFromHere) {            // all the Megas within a few ms, then report
+    bool ok[5][2];
+    for (int b = 1; b <= 4; b++)
+      for (int m = 0; m < 2; m++) {
+        uint8_t go[2] = { 'G', (uint8_t)PATTERNS[patternSent].stageCount };
+        ok[b][m] = !boardConnected[b] || sendBytes(BOARD_ADDR[b] + m * 0x10, go, 2);
+      }
+    for (int b = 1; b <= 4; b++) for (int m = 0; m < 2; m++) if (!ok[b][m]) Serial.printf("Board %d Mega %d didn't start\n", b, m + 1);
+  }
+  else sendToBoards(0, 'C', 'p');
   patternEndMs = patternSeconds ? millis() + patternSeconds * 1000UL : 0;
   if (patternSeconds) Serial.printf("Pattern for %u s, then back to the time\n", patternSeconds);
   else Serial.println("Pattern running - p to go back to the time");
 }
 
 // ================= WORDS (word, say) =================
-// One letter per board, left to right. Letters go straight to both Megas of a board
-// ('L' message), digits to Mega 1 as usual. The time is held until x or the end.
+// One letter per board, left to right, drawn by drawChar(). The time is held until x or the end.
 // Each word's seconds count from when every hand has arrived - the Megas are asked.
 const unsigned int SAY_SECONDS = 2;         // say: how long each word stays
 const unsigned long WORD_UNKNOWN_MS = 10500;  // wait this long for a Mega with an older sketch
@@ -395,9 +560,9 @@ bool wordOK(const String &w) {
   bool ok = w.length() >= 1 && w.length() <= 4;
   for (unsigned int i = 0; i < w.length(); i++) {
     char c = w.charAt(i);
-    if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_')) ok = false;   // _ = a blank board
+    if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_' || findChar(c))) ok = false;   // _ = a blank board
   }
-  if (!ok) Serial.printf("\"%s\" doesn't fit: 1 to 4 letters or digits per word\n", w.c_str());
+  if (!ok) Serial.printf("\"%s\" doesn't fit: 1 to 4 letters or digits per word (or other characters in shapes.h)\n", w.c_str());
   return ok;
 }
 
@@ -408,12 +573,7 @@ void drawWord(String w) {
   for (int b = 1; b <= 4; b++) {
     if (!boardConnected[b]) continue;
     char c = w.charAt(b - 1);
-    if (c >= '0' && c <= '9') sendToMega(BOARD_ADDR[b], 'D', c - '0');
-    else {
-      if (c == ' ') c = '_';
-      sendToMega(BOARD_ADDR[b], 'L', c);
-      sendToMega(BOARD_ADDR[b] + 0x10, 'L', c);
-    }
+    drawChar(b, c == ' ' ? '_' : c);
   }
   patternMode = false;
   patternDelayed = false;
@@ -552,7 +712,9 @@ void printTime() {
   char buf[40];
   strftime(buf, sizeof(buf), "%a %d %b %Y %H:%M:%S %Z", &t);
   Serial.println(buf);
+  if (WiFi.status() == WL_CONNECTED) Serial.printf("  web page http://%s or http://%s.local\n", WiFi.localIP().toString().c_str(), HOST_NAME);
   if (patternMode) Serial.println("  pattern running (time updates held)");
+  Serial.printf("  pattern in use: %s (pat = list)\n", PATTERNS[patternChosen].name);
   Serial.printf("  hourly pattern %s (%u s)%s\n", hourlyPattern ? "ON" : "off", hourlySeconds,
                 hourlyEveryMinute ? " - every minute (test)" : "");
   if (MIDNIGHT_SECONDS > 0) Serial.printf("  midnight pattern ON (%u s)\n", MIDNIGHT_SECONDS);
@@ -595,7 +757,7 @@ void updateClock() {
     lastTry[b] = millis();
     // A missing board is reported once, then retried silently until it answers
     static bool missing[5] = { false };
-    bool ok = sendToMega(BOARD_ADDR[b], 'D', digit, true);
+    bool ok = drawChar(b, '0' + digit, true);
     if (!ok && !missing[b])
       Serial.printf("Board %d (%s) isn't answering - still trying, but won't say so again\n", b, BOARD_NAME[b]);
     if (ok && missing[b]) Serial.printf("Board %d (%s) is answering again\n", b, BOARD_NAME[b]);
@@ -609,7 +771,6 @@ void updateClock() {
 
 // Colon LED, dimmed with PWM: 5 kHz, 12 bits (0-4095)
 int ledPercent = LED_DEFAULT;
-Preferences prefs;                  // settings kept through resets and uploads
 
 void setLed(bool on) {
   static int last = -1;
@@ -692,6 +853,74 @@ void connectWiFi() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 }
 
+// ================= WEB PAGE AND OTA =================
+WebServer server(80);
+String webLine = "";                // a command from the page, run by loop()
+
+void webCommand() {
+  // Only our own page can send this header, so other web sites can't send commands
+  if (!server.hasHeader("X-Clock")) { server.send(403, "text/plain", "no"); return; }
+  if (webLine.length()) { server.send(503, "text/plain", "busy"); return; }
+  String line = server.arg("plain").substring(0, 200);
+  for (unsigned int i = 0; i < line.length(); i++) if ((uint8_t)line.charAt(i) < ' ') line.setCharAt(i, ' ');
+  line.trim();
+  webLine = line;
+  server.send(200, "text/plain", "ok");
+}
+
+void webLog() {
+  uint32_t from = strtoul(server.arg("from").c_str(), nullptr, 10);
+  String text = Serial.since(from);
+  server.sendHeader("X-Next", String(Serial.total));
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "text/plain; charset=utf-8", text);
+}
+
+// Starts both the first time WiFi is up; they keep working through WiFi drop-outs
+void updateNetwork() {
+  static bool started = false;
+  if (!started) {
+    if (WiFi.status() != WL_CONNECTED) return;
+    started = true;
+    MDNS.begin(HOST_NAME);
+    MDNS.addService("http", "tcp", 80);
+    server.on("/", HTTP_GET, []() { server.send(200, "text/html", WEB_PAGE); });
+    server.on("/log", HTTP_GET, webLog);
+    server.on("/cmd", HTTP_POST, webCommand);
+    const char *wanted[] = { "X-Clock" };
+    server.collectHeaders(wanted, 1);
+    server.enableDelay(false);      // no pause in loop(), for the second hand
+    server.begin();
+    Serial.printf("Web page: http://%s or http://%s.local\n", WiFi.localIP().toString().c_str(), HOST_NAME);
+#ifdef OTA_PASSWORD
+    ArduinoOTA.setHostname(HOST_NAME);
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.onStart([]() {       // the loop, and so the second hand, stands still meanwhile
+      Serial.println("Upload over WiFi started");
+      setLed(false);
+    });
+    ArduinoOTA.onEnd([]() { Serial.println("Upload done - restarting"); });
+    ArduinoOTA.onError([](ota_error_t e) {
+      Serial.printf("Upload failed (error %u) - still running the old sketch\n", e);
+    });
+    ArduinoOTA.begin();
+    Serial.println("Uploads over WiFi: on");
+#else
+    Serial.println("Uploads over WiFi: off (no OTA_PASSWORD in secrets.h)");
+#endif
+  }
+  server.handleClient();
+#ifdef OTA_PASSWORD
+  ArduinoOTA.handle();
+#endif
+  if (webLine.length()) {
+    String line = webLine;
+    Serial.printf("> %s\n", line.c_str());
+    handleLine(line);
+    webLine = "";
+  }
+}
+
 // ================= SERIAL =================
 // "3 h" -> board 3, rest "h"; "h" -> board 0 (all connected)
 int takeBoard(String &arg) {
@@ -710,8 +939,8 @@ void handleLine(String line) {
     if (line == "@") {
       Serial.printf("Back to the ESP32 (stopped talking to board %d)\n", talkBoard);
       talkBoard = 0;
-    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ") || line.startsWith("led") || line.startsWith("disp") || line.startsWith("grat")) {   // a Mega would run w, s, r, l, d or g
-      Serial.println("word, say, reveal, led, disp and grat are ESP32 commands - type @ on its own first");
+    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ") || line.startsWith("led") || line.startsWith("disp") || line.startsWith("grat") || line.startsWith("pat")) {   // a Mega would run w, s, r, l, d, g or p
+      Serial.println("word, say, reveal, led, disp, grat and pat are ESP32 commands - type @ on its own first");
     } else if (line.length()) {
       sendTalkLine(line);
     }
@@ -751,6 +980,10 @@ void handleLine(String line) {
   }
   if (line.startsWith("grat")) {
     gratCommand(line.substring(4));
+    return;
+  }
+  if (line.startsWith("pat")) {
+    patCommand(line.substring(3));
     return;
   }
   if (line.startsWith("disp")) {
@@ -850,7 +1083,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100], grat [on/off], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], pat [name], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100], grat [on/off], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
@@ -858,6 +1091,8 @@ void setup() {
   Serial.begin(115200);
   prefs.begin("clock");
   ledPercent = constrain(prefs.getInt("led", LED_DEFAULT), 0, 100);
+  String chosen = prefs.getString("pat", "");
+  for (int i = 0; i < PATTERN_COUNT; i++) if (chosen == PATTERNS[i].name) patternChosen = i;
   ledcAttach(LED_PIN, 5000, 12);
   startDisplay(constrain(prefs.getInt("disp", 100), 0, 100), prefs.getBool("grat", true));
   esp_log_level_set("i2c.master", ESP_LOG_NONE);  // the ESP32 library's own "nack" messages
@@ -871,6 +1106,7 @@ void setup() {
 
 void loop() {
   connectWiFi();
+  updateNetwork();
   updatePattern();
   updateWords();
   updateClock();

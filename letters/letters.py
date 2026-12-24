@@ -2,7 +2,9 @@
 
 Each letter is an outline, like the digits: a path from clock to clock, and every
 clock on it points its two hands at its neighbours. Unused clocks park at 225/225.
-Run:  python letters.py   -> letters.png (preview) and letters_table.txt (hand angles)
+Run:  python letters.py   -> letters.png (preview), letters_esp32.txt (hand angles for
+      esp32_time/shapes.h, which is what the clock uses) and letters_table.txt (the same
+      for the two Mega sketches, only used if the ESP32's shapes aren't available)
 Clocks are written "column row", e.g. 30 = top right. 0 = up, 90 = right.
 """
 import math, os, re
@@ -114,6 +116,11 @@ def draw(glyphs, name, cols=9):
             d.ellipse((x - 2 * S, y - 2 * S, x + 2 * S, y + 2 * S), fill=col)
     im.save(os.path.join(HERE, name))
 
+def esp32(c, g):
+    """One entry of CHARS in esp32_time/shapes.h, laid out like the board: 4 x 6 clocks."""
+    rows = ['    ' + '  '.join(f'{a:3},{b:3},' for a, b in g[i:i + 4]) for i in range(0, 24, 4)]
+    return f"  {{ '{c}', {{\n" + '\n'.join(rows) + '\n  } },\n'
+
 if __name__ == '__main__':
     letters = {c: build(c) for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'}
     look = {}
@@ -127,4 +134,6 @@ if __name__ == '__main__':
             f.write(f'// {name}\n')
             for c, g in letters.items():
                 f.write(f"  /* {c} */ {{ " + ', '.join(f'{a},{b}' for a, b in g[half:half + 12]) + ' },\n')
+    with open(os.path.join(HERE, 'letters_esp32.txt'), 'w') as f:
+        for c, g in letters.items(): f.write(esp32(c, g))
     print(len(letters), 'letters,', len(look), 'different shapes')

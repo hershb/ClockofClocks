@@ -198,11 +198,17 @@ const int LINK_PIN = 18;
 //                                0xB0 = finished (the ESP32 times its words with it)
 //            'L', A-Z or _    -> show that letter (sent to both Megas; _ = blank)
 //            'C', letter      -> run that command, e.g. 'C','h' = home
+// 2026-12-25: shapes and patterns kept on the ESP32 (its shapes.h) - see SHAPES AND PATTERNS
+// FROM THE ESP32. Sent to both Megas, angles in 1.5 deg units (240 = a full turn):
+//            'A', how, speed (2 bytes, low first), 24 angles -> move the hands there
+//            'M', stage 0-15, times, span, speed (2 bytes), 24 signed turns -> store a stage
+//            'G', number of stages -> run the stored stages over and over
+//            'S', 1           -> the next read returns 0xA1 = this sketch knows A, M and G
 // I2C address: 0x10-0x13 from the board position (l command, BOARD POSITION)
 volatile int i2cDigit = -1;        // waiting to be shown (set in the I2C interrupt)
 volatile char i2cLetter = 0;       // A-Z or _ (blank) waiting to be shown - sent to BOTH Megas
 volatile bool handsMoving = false;  // true during a move
-volatile bool i2cAskBusy = false;   // the ESP32 sent 'S': its next read gets "busy or not" instead of text
+volatile uint8_t i2cAskBusy = 0;    // the ESP32 sent 'S': its next read gets "busy or not" (1) or the version (2) instead of text
 volatile char i2cCommands[4];      // commands from the ESP32 waiting, oldest first (so o then p both arrive)
 volatile uint8_t i2cCmdHead = 0, i2cCmdTail = 0;
 
@@ -214,6 +220,21 @@ const int EN_PIN = 19;
 
 const int NUM_PAIRS = 12;  // clocks
 const int NUM_HANDS = NUM_PAIRS * 2;
+
+// Shapes and patterns from the ESP32, filled in by the I2C interrupt
+struct Stage {               // one stage of a pattern
+  uint8_t times;             // how often the turns below are repeated
+  uint8_t span;              // the largest turn of ANY hand on the whole display, so that
+                             // every Mega takes equally long over it
+  uint16_t speedUs;          // us per half-step, 0 = the pattern speed set with q
+  int8_t turn[NUM_HANDS];    // + = CW, - = CCW, 1.5 deg units
+};
+const uint8_t MAX_STAGES = 16;
+Stage stages[MAX_STAGES];
+volatile uint16_t stagesLoaded = 0;       // bit n = stage n has arrived since the last shape
+volatile uint8_t i2cGo = 0;               // number of stages to run, waiting to start
+uint8_t i2cShape[3 + NUM_HANDS];          // how, speed low, speed high, angles
+volatile bool i2cShapeWaiting = false;
 
 // Odd hands are the top (front) hand on each shaft
 //                    clock:   1       2       3       4
@@ -488,9 +509,9 @@ bool isTopHand(int m) {
 }
 
 void printHand(int m) {
-  Serial.print("Hand ");
+  Serial.print(F("Hand "));
   Serial.print(m + 1 + HAND_BASE);
-  Serial.print(" (clock ");
+  Serial.print(F(" (clock "));
   Serial.print(m / 2 + 1 + CLOCK_BASE);
   Serial.print(isTopHand(m) ? ", top)" : ", bottom)");
 }
@@ -776,13 +797,13 @@ void saveCalibration() {
 
 void printCalibration() {
   if (!calibrated) {
-    Serial.println("Not calibrated yet - type c");
+    Serial.println(F("Not calibrated yet - type c"));
     return;
   }
-  Serial.println("Stored calibration (degrees past the sensor trigger to reach up):");
+  Serial.println(F("Stored calibration (degrees past the sensor trigger to reach up):"));
   for (int m = 0; m < NUM_HANDS; m++) {
     printHand(m);
-    Serial.print(": ");
+    Serial.print(F(": "));
     Serial.print(homeDegrees[m], 2);
     if (!handFitted(m)) Serial.print(F("   (clock not fitted)"));
     Serial.println();
@@ -797,9 +818,9 @@ void nextState(int p, PairState s) {
 
 void fail(int p, const char *msg) {
   pairState[p] = S_ERROR;
-  Serial.print("Clock ");
+  Serial.print(F("Clock "));
   Serial.print(p + 1 + CLOCK_BASE);
-  Serial.print(" ERROR: ");
+  Serial.print(F(" ERROR: "));
   Serial.println(msg);
 }
 
@@ -956,8 +977,8 @@ bool runAllPairs(PairState firstState) {
 // the angle calibration found. A big difference means the sensor saw something
 // other than the hand tip (the other hand, a hand's tail, glare...).
 void printHomingCheck(const long startPos[]) {
-  Serial.println("Homing check (angle each hand was at when its sensor fired):");
-  Serial.println("Hand  Clock  Expected  Actual   Diff");
+  Serial.println(F("Homing check (angle each hand was at when its sensor fired):"));
+  Serial.println(F("Hand  Clock  Expected  Actual   Diff"));
   int bad = 0;
   for (int m = 0; m < NUM_HANDS; m++) {
     if (!handFitted(m)) continue;
@@ -965,38 +986,38 @@ void printHomingCheck(const long startPos[]) {
     Serial.print(m + 1 + HAND_BASE < 10 ? "  " : " ");
     Serial.print(m + 1 + HAND_BASE);
     Serial.print(isTopHand(m) ? "T" : "B");
-    Serial.print("   ");
+    Serial.print(F("   "));
     Serial.print(m / 2 + 1 + CLOCK_BASE < 10 ? " " : "");
     Serial.print(m / 2 + 1 + CLOCK_BASE);
-    Serial.print("    ");
+    Serial.print(F("    "));
     Serial.print(expected * 360.0 / STEPS_PER_REV, 1);
-    Serial.print("    ");
+    Serial.print(F("    "));
     if (triggerAt[m] < 0) {
-      Serial.println("  -   (not reached)");
+      Serial.println(F("  -   (not reached)"));
       continue;
     }
     long actual = (startPos[m] + triggerAt[m]) % STEPS_PER_REV;
     long diff = (actual - expected + STEPS_PER_REV + STEPS_PER_REV / 2) % STEPS_PER_REV - STEPS_PER_REV / 2;
     float diffDeg = diff * 360.0 / STEPS_PER_REV;
     Serial.print(actual * 360.0 / STEPS_PER_REV, 1);
-    Serial.print("    ");
+    Serial.print(F("    "));
     Serial.print(diffDeg, 1);
     if (fabs(diffDeg) > 2.0) {
-      Serial.print("   <- WRONG");
+      Serial.print(F("   <- WRONG"));
       bad++;
     }
     Serial.println();
   }
-  if (bad == 0) Serial.println("All sensors fired where expected.");
+  if (bad == 0) Serial.println(F("All sensors fired where expected."));
 }
 
 // Homes all hands from wherever they are, ending pointing up. Safe to call any time.
 bool homeAll() {
   if (!calibrated) {
-    Serial.println("Not calibrated yet - set top hands up, bottom hands down, then type c");
+    Serial.println(F("Not calibrated yet - set top hands up, bottom hands down, then type c"));
     return false;
   }
-  Serial.println("Homing all hands...");
+  Serial.println(F("Homing all hands..."));
   if (fittedMask != ALL_CLOCKS) printFitted();
   bool wasHomed = homed;
   long startPos[NUM_HANDS];
@@ -1016,12 +1037,12 @@ bool homeAll() {
 // ================= CALIBRATION =================
 // Top hands must be pointing up and bottom hands down before calling this.
 bool calibrateAll() {
-  Serial.println("Calibrating - top hands up, bottom hands down...");
+  Serial.println(F("Calibrating - top hands up, bottom hands down..."));
   if (fittedMask != ALL_CLOCKS) printFitted();
   bool ok = runAllPairs(C_LEAVE_A);
 
   if (!ok) {
-    Serial.println("Calibration failed - nothing saved, motors off");
+    Serial.println(F("Calibration failed - nothing saved, motors off"));
     homed = false;
     return false;
   }
@@ -1035,7 +1056,7 @@ bool calibrateAll() {
     homeDegrees[m] = homeSteps * 360.0 / STEPS_PER_REV;
   }
   saveCalibration();
-  Serial.println("Calibration saved to EEPROM.");
+  Serial.println(F("Calibration saved to EEPROM."));
   printCalibration();
 
   // Calibration finishes with each hand back at its start position
@@ -1043,7 +1064,7 @@ bool calibrateAll() {
   for (int m = 0; m < NUM_HANDS; m++) {
     handPos[m] = degreesToSteps(isTopHand(m) ? CAL_START_TOP : CAL_START_BOTTOM) % STEPS_PER_REV;
   }
-  Serial.println("Type h to test homing.");
+  Serial.println(F("Type h to test homing."));
   return true;
 }
 
@@ -1066,9 +1087,15 @@ void moveSteps(const long signedSteps[]) {
 
 // Same, at a chosen speed (microseconds between steps)
 void moveStepsAt(const long signedSteps[], unsigned long tickUs) {
+  moveStepsTimed(signedSteps, tickUs, 0, FINISH_TOGETHER);
+}
+
+// Same, but the move lasts at least minTicks steps, and with together = true every hand
+// is slowed down to take exactly that long (ESP32 patterns: hands at different speeds)
+void moveStepsTimed(const long signedSteps[], unsigned long tickUs, long minTicks, bool together) {
   long steps[NUM_HANDS];
   long acc[NUM_HANDS];
-  long total = 0;
+  long total = minTicks;
   for (int m = 0; m < NUM_HANDS; m++) {
     steps[m] = labs(signedSteps[m]);
     acc[m] = 0;
@@ -1090,7 +1117,7 @@ void moveStepsAt(const long signedSteps[], unsigned long tickUs) {
 
     bool stepped[NUM_HANDS];
     for (int m = 0; m < NUM_HANDS; m++) {
-      if (FINISH_TOGETHER) {
+      if (together) {
         acc[m] += steps[m];
         stepped[m] = acc[m] >= total;
         if (stepped[m]) acc[m] -= total;
@@ -1124,17 +1151,17 @@ void moveStepsAt(const long signedSteps[], unsigned long tickUs) {
   unsigned long tookUs = micros() - startUs;
   unsigned long expectUs = (unsigned long)total * tickUs;
   if (total >= 100 && tookUs > expectUs + expectUs / 20) {
-    Serial.print("Speed warning: ");
+    Serial.print(F("Speed warning: "));
     Serial.print(total);
-    Serial.print(" steps took ");
+    Serial.print(F(" steps took "));
     Serial.print(tookUs / 1000);
-    Serial.print(" ms, should be ");
+    Serial.print(F(" ms, should be "));
     Serial.print(expectUs / 1000);
-    Serial.print(" ms (");
+    Serial.print(F(" ms ("));
     Serial.print((float)tookUs / total / 2.0, 1);
-    Serial.print(" us per half-step actual, ");
+    Serial.print(F(" us per half-step actual, "));
     Serial.print(tickUs / 2);
-    Serial.println(" asked) - the Mega can't keep up");
+    Serial.println(F(" asked) - the Mega can't keep up"));
   }
 
   if (!HOLD_POSITION) disableSteppers();
@@ -1144,7 +1171,7 @@ void moveStepsAt(const long signedSteps[], unsigned long tickUs) {
 // Moves every hand CW to its target angle (0 = up)
 void moveHandsTo(const float targetDegrees[]) {
   if (!homed) {
-    Serial.println("Not homed - type h first");
+    Serial.println(F("Not homed - type h first"));
     return;
   }
   long s[NUM_HANDS];
@@ -1175,11 +1202,11 @@ void showLetter(char c) {
 // digit is also sent to Mega 2. Mega 1 keeps EN on (LOW) for the whole count,
 // so the shared EN line only goes off at the end.
 void countUp(unsigned long pauseMs) {
-  Serial.println("Counting 0-9 - send any key to stop");
+  Serial.println(F("Counting 0-9 - send any key to stop"));
   while (Serial.available()) Serial.read();
   for (int d = 0; d <= 9; d++) {
     if (!DIGIT_DEFINED[d]) continue;
-    Serial.print("Digit ");
+    Serial.print(F("Digit "));
     Serial.println(d);
     signalMega2Digit(d);
     showDigit(d, false);
@@ -1187,18 +1214,18 @@ void countUp(unsigned long pauseMs) {
     while (millis() - start < pauseMs && !Serial.available()) {}
     if (Serial.available()) {
       while (Serial.available()) Serial.read();
-      Serial.println("Count stopped");
+      Serial.println(F("Count stopped"));
       break;
     }
   }
   disableSteppers();
-  Serial.println("Count done");
+  Serial.println(F("Count done"));
 }
 
 // Moves each hand by its own angle: + = CW, - = CCW
 void moveHandsBy(const float moveDegrees[]) {
   if (!homed) {
-    Serial.println("Not homed - type h first");
+    Serial.println(F("Not homed - type h first"));
     return;
   }
   long s[NUM_HANDS];
@@ -1230,7 +1257,7 @@ void testHand(int m) {
   targets[m] = 90;
 
   printHand(m);
-  Serial.println(": should turn CW from UP to RIGHT. Send any key to continue.");
+  Serial.println(F(": should turn CW from UP to RIGHT. Send any key to continue."));
   moveHandsTo(targets);
   waitForKey();
 
@@ -1246,7 +1273,7 @@ void testHands(int only) {
     for (int m = 0; m < NUM_HANDS; m++)
       if (handFitted(m)) testHand(m);
   }
-  Serial.println("Hand test done");
+  Serial.println(F("Hand test done"));
 }
 
 // ================= WIRING CHECK =================
@@ -1277,26 +1304,26 @@ float readSensorVolts(int p) {
 
 void printSensorSummary() {
   Serial.println();
-  Serial.println("Sensor summary (volts while each clock's hands were turning):");
-  Serial.println("Clock  Pin   Min    Max");
+  Serial.println(F("Sensor summary (volts while each clock's hands were turning):"));
+  Serial.println(F("Clock  Pin   Min    Max"));
   for (int p = 0; p < NUM_PAIRS; p++) {
     if (sensorMax[p] < 0) continue;  // clock not tested
     Serial.print(p + 1 + CLOCK_BASE < 10 ? "  " : " ");
     Serial.print(p + 1 + CLOCK_BASE);
-    Serial.print("    A");
+    Serial.print(F("    A"));
     Serial.print(SENSOR_PINS[p] - A0);
     Serial.print(SENSOR_PINS[p] - A0 < 10 ? "   " : "  ");
     Serial.print(sensorMin[p], 2);
-    Serial.print("   ");
+    Serial.print(F("   "));
     Serial.print(sensorMax[p], 2);
-    if (sensorMax[p] < 3.0) Serial.print("   <- never above 3.0 V: hand not seen (or didn't pass the sensor)");
-    else if (sensorMin[p] > 1.0) Serial.print("   <- high background: stray light or wiring?");
+    if (sensorMax[p] < 3.0) Serial.print(F("   <- never above 3.0 V: hand not seen (or didn't pass the sensor)"));
+    else if (sensorMin[p] > 1.0) Serial.print(F("   <- high background: stray light or wiring?"));
     Serial.println();
   }
 }
 
 bool wiringCheck(int first, float degrees) {  // false if stopped by a key
-  Serial.print("Wiring check - each hand turns ");
+  Serial.print(F("Wiring check - each hand turns "));
   Serial.print(fabs(degrees), 0);
   Serial.println(degrees < 0 ? " CCW in turn. Send any key to stop." : " CW in turn. Send any key to stop.");
   while (Serial.available()) Serial.read();
@@ -1311,11 +1338,11 @@ bool wiringCheck(int first, float degrees) {  // false if stopped by a key
     int p = m / 2;
     if (!handFitted(m)) continue;
     printHand(m);
-    Serial.print("  STEP pin ");
+    Serial.print(F("  STEP pin "));
     Serial.print(STEP_PINS[m]);
-    Serial.print("  DIR pin ");
+    Serial.print(F("  DIR pin "));
     Serial.print(DIR_PINS[m]);
-    Serial.print("  sensor A");
+    Serial.print(F("  sensor A"));
     Serial.println(SENSOR_PINS[p] - A0);
 
     // Turn in one smooth move at the r speed, reading this clock's sensor every 1°
@@ -1348,27 +1375,27 @@ bool wiringCheck(int first, float degrees) {  // false if stopped by a key
     long moved = cw ? done : -done;
     handPos[m] = ((handPos[m] + moved) % STEPS_PER_REV + STEPS_PER_REV) % STEPS_PER_REV;
     // Speed check: actual time vs what r asks for
-    Serial.print("    took ");
+    Serial.print(F("    took "));
     Serial.print(tookUs / 1000);
-    Serial.print(" ms (r ");
+    Serial.print(F(" ms (r "));
     Serial.print(testStepDelayUs);
-    Serial.print(" should take ");
+    Serial.print(F(" should take "));
     Serial.print(done * tickUs / 1000);
-    Serial.print(" ms; ");
+    Serial.print(F(" ms; "));
     Serial.print(done ? (float)tookUs / done / 2.0 : 0, 1);
-    Serial.println(" us per half-step actual)");
+    Serial.println(F(" us per half-step actual)"));
 
     unsigned long start = millis();
     while (millis() - start < WIRING_CHECK_PAUSE_MS) {
       if (Serial.available()) {
         while (Serial.available()) Serial.read();
-        Serial.println("Wiring check stopped");
+        Serial.println(F("Wiring check stopped"));
         stopped = true;
         break;
       }
     }
   }
-  if (!stopped) Serial.println("Wiring check done");
+  if (!stopped) Serial.println(F("Wiring check done"));
   printSensorSummary();
   return !stopped;
 }
@@ -1393,11 +1420,11 @@ void signalMega2(float degrees) {
   // 1000 + degrees ms, but the two Megas' clocks differ by ~0.7%, so a 1360 ms pulse
   // arrived as 1370 and Mega 2 turned 370 deg. Now a ~1% clock difference is harmless.
   long units = constrain(lround(degrees / 45.0), -16L, 16L);
-  Serial.print("Telling Mega 2 to continue with hands 25-48 (");
+  Serial.print(F("Telling Mega 2 to continue with hands 25-48 ("));
   Serial.print(units * 45);
-  Serial.print(" deg");
-  if (fabs(degrees - units * 45) > 0.5) Serial.print(" - Mega 2 only takes multiples of 45");
-  Serial.println(") - see Mega 2's Serial Monitor");
+  Serial.print(F(" deg"));
+  if (fabs(degrees - units * 45) > 0.5) Serial.print(F(" - Mega 2 only takes multiples of 45"));
+  Serial.println(F(") - see Mega 2's Serial Monitor"));
   if (units == 0) return;
   sendLinkPulse(300 + (units + 16) * 30UL);
 }
@@ -1429,12 +1456,12 @@ void checkLink() {
   if (ms >= 0) {
     if (ms >= 125 && ms <= 195) {  // h f u b c p o
       char cmd = "hfubcpo"[(ms - 125) / 10];
-      Serial.print("Mega 1 says: ");
+      Serial.print(F("Mega 1 says: "));
       Serial.println(cmd);
       handleCommand(String(cmd));
     } else if (ms >= 15 && ms < 125) {  // digit
       int d = (ms - 15) / 10;
-      Serial.print("Mega 1 says: digit ");
+      Serial.print(F("Mega 1 says: digit "));
       Serial.println(d);
       handleCommand(String((char)('0' + d)));  // same as typing it: also stops a running pattern
     } else if (ms >= 205 && ms < 245) {  // board position from Mega 1 (see BOARD POSITION)
@@ -1445,11 +1472,11 @@ void checkLink() {
     }
     else if (ms >= 285 && ms < 1275 && (ms - 285) / 30 != 16) {  // w: 45 deg units (see signalMega2)
       float degrees = ((ms - 285) / 30 - 16) * 45.0;
-      Serial.print("Mega 1 says: wiring check on hands 25-48, ");
+      Serial.print(F("Mega 1 says: wiring check on hands 25-48, "));
       Serial.print(degrees, 0);
-      Serial.print(" deg (pulse ");
+      Serial.print(F(" deg (pulse "));
       Serial.print(ms);
-      Serial.println(" ms)");
+      Serial.println(F(" ms)"));
       homed = false;  // positions no longer known (pattern stays off until h)
       wiringCheck(0, degrees);
     }
@@ -1462,7 +1489,7 @@ void checkLink() {
 // clock's background (min) and the peak seen from its top and bottom hand.
 // Takes about 3 seconds. Needs no homing or calibration.
 void sensorSweep() {
-  Serial.println("Sensor sweep - top hands turn once, then bottom hands...");
+  Serial.println(F("Sensor sweep - top hands turn once, then bottom hands..."));
   float minV[NUM_PAIRS], topMax[NUM_PAIRS], bottomMax[NUM_PAIRS];
   for (int p = 0; p < NUM_PAIRS; p++) {
     minV[p] = 99;
@@ -1512,25 +1539,25 @@ void sensorSweep() {
   }
 
   Serial.println();
-  Serial.println("Clock  Pin   Min    Top max  Bottom max");
+  Serial.println(F("Clock  Pin   Min    Top max  Bottom max"));
   for (int p = 0; p < NUM_PAIRS; p++) {
     if (!clockFitted(p)) continue;
     Serial.print(p + 1 + CLOCK_BASE < 10 ? "  " : " ");
     Serial.print(p + 1 + CLOCK_BASE);
-    Serial.print("    A");
+    Serial.print(F("    A"));
     Serial.print(SENSOR_PINS[p] - A0);
     Serial.print(SENSOR_PINS[p] - A0 < 10 ? "   " : "  ");
     Serial.print(minV[p], 2);
-    Serial.print("   ");
+    Serial.print(F("   "));
     Serial.print(topMax[p], 2);
-    Serial.print("     ");
+    Serial.print(F("     "));
     Serial.print(bottomMax[p], 2);
-    if (topMax[p] < 3.0) Serial.print("   <- top hand not seen");
-    if (bottomMax[p] < 3.0) Serial.print("   <- bottom hand not seen");
-    if (minV[p] > 1.0) Serial.print("   <- high background: stray light or wiring?");
+    if (topMax[p] < 3.0) Serial.print(F("   <- top hand not seen"));
+    if (bottomMax[p] < 3.0) Serial.print(F("   <- bottom hand not seen"));
+    if (minV[p] > 1.0) Serial.print(F("   <- high background: stray light or wiring?"));
     Serial.println();
   }
-  Serial.println("A hand needs to read above 3.0 V to be detected.");
+  Serial.println(F("A hand needs to read above 3.0 V to be detected."));
 
   // Where each sensor fired. Homing stops at the FIRST zone a hand reaches
   // going CW, so any extra zone gives a wrong home from some start positions.
@@ -1541,32 +1568,32 @@ void sensorSweep() {
     if (!clockFitted(p)) continue;
     for (int layer = 0; layer < 2; layer++) {
       int m = p * 2 + layer;
-      Serial.print("Clock ");
+      Serial.print(F("Clock "));
       Serial.print(p + 1 + CLOCK_BASE);
       Serial.print(p + 1 + CLOCK_BASE < 10 ? "  " : " ");
       Serial.print(layer == 0 ? "top    (hand " : "bottom (hand ");
       Serial.print(m + 1 + HAND_BASE);
-      Serial.print("): ");
+      Serial.print(F("): "));
       uint8_t n = zoneCount[layer][p];
-      if (n == 0) Serial.print("never");
+      if (n == 0) Serial.print(F("never"));
       if (n > 0 && !everClear[layer][p]) {
-        Serial.print("ON the whole turn - sensor never cleared (stuck high: light or wiring)");
+        Serial.print(F("ON the whole turn - sensor never cleared (stuck high: light or wiring)"));
         n = 0;
       }
       for (int z = 0; z < n; z++) {
-        if (z) Serial.print(", ");
+        if (z) Serial.print(F(", "));
         Serial.print(zoneStart[layer][p][z]);
-        Serial.print("-");
+        Serial.print(F("-"));
         Serial.print(zoneEnd[layer][p][z]);
       }
       if (calibrated) {
-        Serial.print("   (calibrated trigger ");
+        Serial.print(F("   (calibrated trigger "));
         float trig = 360.0 - homeDegrees[m];
         if (trig >= 360.0) trig -= 360.0;
         Serial.print(trig, 0);
-        Serial.print(")");
+        Serial.print(F(")"));
       }
-      if (n > 1) Serial.print("   <- EXTRA ZONE");
+      if (n > 1) Serial.print(F("   <- EXTRA ZONE"));
       Serial.println();
     }
   }
@@ -1579,16 +1606,16 @@ void sensorSweep() {
 void directionTest(float degrees) {
   long s[NUM_HANDS];
   long n = degreesToSteps(degrees);
-  Serial.print("Direction test - all hands ");
+  Serial.print(F("Direction test - all hands "));
   Serial.print(degrees, 0);
-  Serial.println(" deg CW...");
+  Serial.println(F(" deg CW..."));
   for (int m = 0; m < NUM_HANDS; m++) s[m] = n;
   moveStepsAt(s, PATTERN_TICK_US);
   delay(1000);
-  Serial.println("...now CCW back");
+  Serial.println(F("...now CCW back"));
   for (int m = 0; m < NUM_HANDS; m++) s[m] = -n;
   moveStepsAt(s, PATTERN_TICK_US);
-  Serial.println("Direction test done");
+  Serial.println(F("Direction test done"));
   if (!HOLD_POSITION) disableSteppers();
 }
 
@@ -1599,16 +1626,16 @@ void directionTest(float degrees) {
 void alternateTest(float degrees) {
   long s[NUM_HANDS];
   long n = degreesToSteps(degrees);
-  Serial.print("Alternate test - odd hands (tops) ");
+  Serial.print(F("Alternate test - odd hands (tops) "));
   Serial.print(degrees, 0);
-  Serial.println(" deg CCW, even hands (bottoms) CW...");
+  Serial.println(F(" deg CCW, even hands (bottoms) CW..."));
   for (int m = 0; m < NUM_HANDS; m++) s[m] = (m % 2 == 0) ? -n : n;  // m 0 = hand 1 (odd)
   moveStepsAt(s, PATTERN_TICK_US);
   delay(1000);
-  Serial.println("...now back: odd hands CW, even hands CCW");
+  Serial.println(F("...now back: odd hands CW, even hands CCW"));
   for (int m = 0; m < NUM_HANDS; m++) s[m] = -s[m];
   moveStepsAt(s, PATTERN_TICK_US);
-  Serial.println("Alternate test done");
+  Serial.println(F("Alternate test done"));
   if (!HOLD_POSITION) disableSteppers();
 }
 
@@ -1618,9 +1645,9 @@ void alternateTest(float degrees) {
 // actually wired to. Hand positions are lost afterwards (home again).
 void dirFinder(int m) {
   printHand(m);
-  Serial.print(": DIR finder. Code expects DIR pin ");
+  Serial.print(F(": DIR finder. Code expects DIR pin "));
   Serial.print(DIR_PINS[m]);
-  Serial.println(". Watch the hand - note the pin printed when it goes CCW. Any key stops.");
+  Serial.println(F(". Watch the hand - note the pin printed when it goes CCW. Any key stops."));
   while (Serial.available()) Serial.read();
   homed = false;
   enableSteppers();
@@ -1628,11 +1655,11 @@ void dirFinder(int m) {
   for (int k = 0; k < NUM_HANDS; k++) {
     for (int j = 0; j < NUM_HANDS; j++) setDirection(j, j != k);  // only DIR k = CCW
     delayMicroseconds(20);
-    Serial.print("  only DIR pin ");
+    Serial.print(F("  only DIR pin "));
     Serial.print(DIR_PINS[k]);
-    Serial.print(" (hand ");
+    Serial.print(F(" (hand "));
     Serial.print(k + 1 + HAND_BASE);
-    Serial.println(") set CCW");
+    Serial.println(F(") set CCW"));
     unsigned long lastTick = micros();
     for (long i = 0; i < n; i++) {
       while (micros() - lastTick < PATTERN_TICK_US) {}
@@ -1644,11 +1671,11 @@ void dirFinder(int m) {
     delay(1500);
     if (Serial.available()) {
       while (Serial.available()) Serial.read();
-      Serial.println("DIR finder stopped");
+      Serial.println(F("DIR finder stopped"));
       break;
     }
   }
-  Serial.println("DIR finder done - home again (h) before using shapes");
+  Serial.println(F("DIR finder done - home again (h) before using shapes"));
   if (!HOLD_POSITION) disableSteppers();
 }
 
@@ -1657,18 +1684,18 @@ void dirFinder(int m) {
 // and reports any OTHER clock's sensor that fires meanwhile. With correct
 // wiring only the hand's own sensor ever fires. About 35 seconds.
 void crosstalkTest() {
-  Serial.println("Crosstalk test - each hand turns once on its own. Keep your hands clear of the clock.");
+  Serial.println(F("Crosstalk test - each hand turns once on its own. Keep your hands clear of the clock."));
   if (homed) moveHandsTo(UP_DEGREES);  // park everything away from the sensors
 
   bool startDet[NUM_PAIRS];
   for (int p = 0; p < NUM_PAIRS; p++) {
     startDet[p] = clockFitted(p) && sensorDetected(p);  // unfitted sensors float - ignored
     if (startDet[p]) {
-      Serial.print("Clock ");
+      Serial.print(F("Clock "));
       Serial.print(p + 1 + CLOCK_BASE);
-      Serial.print(" sensor already detected at the start (");
+      Serial.print(F(" sensor already detected at the start ("));
       Serial.print(readSensorVolts(p), 2);
-      Serial.println(" V) - ignored for crosstalk");
+      Serial.println(F(" V) - ignored for crosstalk"));
     }
   }
 
@@ -1711,31 +1738,31 @@ void crosstalkTest() {
 
     printHand(m);
     bool ownOK = ownSeen && ownCleared;
-    if (!ownSeen) Serial.print(": own sensor NOT seen  ");
-    else if (!ownCleared) Serial.print(": own sensor NEVER CLEARED (stuck high)");
-    else Serial.print(": own sensor OK        ");
-    Serial.print("   ");
+    if (!ownSeen) Serial.print(F(": own sensor NOT seen  "));
+    else if (!ownCleared) Serial.print(F(": own sensor NEVER CLEARED (stuck high)"));
+    else Serial.print(F(": own sensor OK        "));
+    Serial.print(F("   "));
     Serial.print(ownMin, 2);
-    Serial.print(" - ");
+    Serial.print(F(" - "));
     Serial.print(ownMax, 2);
-    Serial.print(" V");
-    if (ownMin > 1.0) Serial.print("  <- high background");
+    Serial.print(F(" V"));
+    if (ownMin > 1.0) Serial.print(F("  <- high background"));
     bool cross = false;
     for (int p = 0; p < NUM_PAIRS; p++) {
       if (!other[p]) continue;
-      if (!cross) Serial.print("   also fired clock(s):");
-      Serial.print(" ");
+      if (!cross) Serial.print(F("   also fired clock(s):"));
+      Serial.print(F(" "));
       Serial.print(p + 1 + CLOCK_BASE);
       cross = true;
     }
-    if (cross) Serial.print("   <- CROSSTALK");
+    if (cross) Serial.print(F("   <- CROSSTALK"));
     if (cross || !ownOK) problems++;
     Serial.println();
   }
   Serial.println(problems ? "Problems found - see above." : "No crosstalk - every sensor only sees its own hands.");
-  Serial.print("Took ");
+  Serial.print(F("Took "));
   Serial.print((millis() - startMs) / 1000.0, 1);
-  Serial.println(" s");
+  Serial.println(F(" s"));
   if (!HOLD_POSITION) disableSteppers();
 }
 
@@ -1888,24 +1915,24 @@ void printDetectedList() {
   bool any = false;
   for (int p = 0; p < NUM_PAIRS; p++) {
     if (!clockFitted(p) || !sensorDetected(p)) continue;
-    Serial.print("  ");
+    Serial.print(F("  "));
     Serial.print(p + 1 + CLOCK_BASE);
-    Serial.print("(");
+    Serial.print(F("("));
     Serial.print(readSensorVolts(p), 1);
-    Serial.print("V)");
+    Serial.print(F("V)"));
     any = true;
   }
-  if (!any) Serial.print("  none");
+  if (!any) Serial.print(F("  none"));
   Serial.println();
 }
 
 void monitorSensors() {
-  Serial.println("Sensor monitor - prints only when a sensor changes. Send any key to stop.");
+  Serial.println(F("Sensor monitor - prints only when a sensor changes. Send any key to stop."));
   while (Serial.available()) Serial.read();
 
   bool last[NUM_PAIRS];
   for (int p = 0; p < NUM_PAIRS; p++) last[p] = sensorDetected(p);
-  Serial.print("Detected now:");
+  Serial.print(F("Detected now:"));
   printDetectedList();
 
   while (!Serial.available()) {
@@ -1916,25 +1943,98 @@ void monitorSensors() {
       last[p] = det;
 
       Serial.print(millis());
-      Serial.print(" ms  clock ");
+      Serial.print(F(" ms  clock "));
       Serial.print(p + 1 + CLOCK_BASE);
-      Serial.print(" (A");
+      Serial.print(F(" (A"));
       Serial.print(SENSOR_PINS[p] - A0);
       Serial.print(det ? ") ON " : ") off");
-      Serial.print("   detected now:");
+      Serial.print(F("   detected now:"));
       printDetectedList();
     }
     delay(2);
   }
   while (Serial.available()) Serial.read();
-  Serial.println("Sensor monitor stopped");
+  Serial.println(F("Sensor monitor stopped"));
 }
 
 // ================= PATTERN =================
 bool paused = true;      // start paused - type p to run the pattern
 bool inPattern = false;  // true once the hands have been put in the box
 
+// ================= SHAPES AND PATTERNS FROM THE ESP32 =================
+// 2026-12-25: the ESP32 keeps digits, letters and patterns in its shapes.h, so they can be
+// changed without uploading to the Megas. It sends a shape as 24 angles, and a pattern as a
+// start shape plus up to 16 stages. A stage is a turn for each hand, repeated a number of
+// times; the stages run over and over with no pause until a digit, letter or command
+// comes. The digits, letters and pattern in this sketch still work (0-9, A-Z, o, p).
+const long UNIT_STEPS = STEPS_PER_REV / 240;  // 1.5 deg - a whole number of steps, so nothing drifts
+bool remotePattern = false;  // true = the ESP32's stages are running, not SPIN_MOVE
+uint8_t stageCount = 0, stageNow = 0, stageRepeat = 0;
+
+// how: 0 = clockwise (like the digits), 1 = counter-clockwise, 2 = shortest way,
+// + 4 = keep the motors on afterwards (the start of a pattern)
+void showRemoteShape(const uint8_t *msg) {
+  paused = true;
+  inPattern = false;
+  remotePattern = false;
+  Serial.println(F("ESP32 says: shape"));
+  if (!homed) {
+    Serial.println(F("Not homed - type h first"));
+    return;
+  }
+  uint8_t how = msg[0];
+  unsigned int us = msg[1] | (msg[2] << 8);
+  if (us < SPEED_MIN_US || us > SPEED_MAX_US) us = shapeSpeedUs;  // 0 = the digit speed set with q
+  long s[NUM_HANDS];
+  for (int m = 0; m < NUM_HANDS; m++) {
+    long target = msg[3 + m] * UNIT_STEPS;
+    s[m] = (target - handPos[m] + 2 * STEPS_PER_REV) % STEPS_PER_REV;  // clockwise
+    uint8_t way = how & 3;
+    if (s[m] && (way == 1 || (way == 2 && s[m] > STEPS_PER_REV / 2))) s[m] -= STEPS_PER_REV;
+  }
+  moveStepsAt(s, us * 2UL);
+  if (!(how & 4)) disableSteppers();  // like a digit: motors off once it's drawn
+}
+
+void startRemotePattern(uint8_t count) {
+  if (!homed) {
+    Serial.println(F("Not homed - type h first"));
+    return;
+  }
+  for (uint8_t i = 0; i < count; i++) {
+    if (!(stagesLoaded & (1U << i))) {
+      Serial.println(F("ESP32 pattern not started - part of it didn't arrive"));
+      return;
+    }
+  }
+  Serial.print(F("ESP32 says: pattern, stages: "));
+  Serial.println(count);
+  stageCount = count;
+  stageNow = stageRepeat = 0;
+  remotePattern = true;
+  paused = false;  // loop() runs it; p pauses it, a digit or any other command ends it
+}
+
+void remotePatternStep() {
+  noInterrupts();
+  Stage st = stages[stageNow];
+  interrupts();
+  long s[NUM_HANDS];
+  for (int m = 0; m < NUM_HANDS; m++) s[m] = st.turn[m] * UNIT_STEPS;
+  unsigned int us = st.speedUs;
+  if (us < SPEED_MIN_US || us > SPEED_MAX_US) us = patternSpeedUs;
+  moveStepsTimed(s, us * 2UL, st.span * UNIT_STEPS, true);
+  if (++stageRepeat >= st.times) {
+    stageRepeat = 0;
+    if (++stageNow >= stageCount) stageNow = 0;
+  }
+}
+
 void patternStep() {
+  if (remotePattern) {
+    remotePatternStep();
+    return;
+  }
   if (!inPattern) {
     moveHandsTo(PATTERN_START);
     inPattern = true;
@@ -1965,7 +2065,7 @@ bool showWait(unsigned long ms) {
 bool showDigits(int from, int to) {
   for (int d = from; d <= to; d++) {
     if (!DIGIT_DEFINED[d]) continue;
-    Serial.print("  digit ");
+    Serial.print(F("  digit "));
     Serial.println(d);
     signalMega2Digit(d);
     showDigit(d, false);  // keep the motors on for the whole show
@@ -1975,7 +2075,7 @@ bool showDigits(int from, int to) {
 }
 
 bool showPattern() {
-  Serial.println("  pattern");
+  Serial.println(F("  pattern"));
   if (BOARD_ID == 1) sendLinkPulse(180);  // Mega 2: p (its digit left it paused, so this starts it)
   inPattern = false;                      // start from the six boxes
   unsigned long start = millis();
@@ -1991,16 +2091,16 @@ bool showPattern() {
 
 void showMode(int cycles) {
   if (!homed) {
-    Serial.println("Not homed - type h first");
+    Serial.println(F("Not homed - type h first"));
     return;
   }
-  Serial.print("Show mode - ");
+  Serial.print(F("Show mode - "));
   Serial.print(cycles);
-  Serial.println(" times: 0-5, pattern, 6-9. Send any key to stop.");
+  Serial.println(F(" times: 0-5, pattern, 6-9. Send any key to stop."));
   while (Serial.available()) Serial.read();
   bool ok = true;
   for (int c = 1; c <= cycles && ok; c++) {
-    Serial.print("Cycle ");
+    Serial.print(F("Cycle "));
     Serial.println(c);
     ok = showDigits(0, 5) && showPattern() && showDigits(6, 9);
   }
@@ -2025,18 +2125,21 @@ void handleCommand(String line) {
   // On Mega 2, hand numbers 25-48 mean its local hands 1-24
   if (HAND_BASE && strchr("jntkw", c) && hand > HAND_BASE) hand -= HAND_BASE;
 
-  if (c != 'p' && c != 'q') inPattern = false;  // other commands restart the pattern from the box
+  if (c != 'p' && c != 'q') {
+    inPattern = false;      // other commands restart the pattern from the box
+    remotePattern = false;  // and end one from the ESP32
+  }
 
   if (c >= '0' && c <= '9') {
     int d = c - '0';
     paused = true;
     if (!DIGIT_DEFINED[d]) {
-      Serial.print("Digit ");
+      Serial.print(F("Digit "));
       Serial.print(d);
-      Serial.println(" not defined yet");
+      Serial.println(F(" not defined yet"));
       return;
     }
-    Serial.print("Digit ");
+    Serial.print(F("Digit "));
     Serial.println(d);
     signalMega2Digit(d);  // Mega 1: tell Mega 2 to draw the bottom half
     showDigit(d);
@@ -2047,7 +2150,7 @@ void handleCommand(String line) {
   // Mega's half - the ESP32's word command sends the letter to both Megas.
   if (line.length() == 1 && ((c >= 'A' && c <= 'Z') || c == '_')) {
     paused = true;
-    Serial.print("Letter ");
+    Serial.print(F("Letter "));
     Serial.println(c);
     showLetter(c);
     return;
@@ -2073,18 +2176,18 @@ void handleCommand(String line) {
       break;
     case 'b':
       paused = true;
-      Serial.println("Box");
+      Serial.println(F("Box"));
       moveHandsTo(BOX_DEGREES);
       break;
     case 'u':
       paused = true;
-      Serial.println("All hands up");
+      Serial.println(F("All hands up"));
       moveHandsTo(UP_DEGREES);
       break;
     case 'o':
       paused = true;
       inPattern = false;
-      Serial.println("Pattern start - six boxes");
+      Serial.println(F("Pattern start - six boxes"));
       moveHandsTo(PATTERN_START);
       break;
 
@@ -2101,7 +2204,7 @@ void handleCommand(String line) {
     case 'k':
       paused = true;
       if (hand < 1 || hand > NUM_HANDS) {
-        Serial.println("Usage: k <hand 1-24>");
+        Serial.println(F("Usage: k <hand 1-24>"));
         break;
       }
       dirFinder(hand - 1);
@@ -2129,7 +2232,7 @@ void handleCommand(String line) {
         homed = false;  // hands end up 90° on, so positions are no longer known
         float degrees = value != 0 ? value : 90;
         bool finished = true;
-        if (BOARD_ID == 1 && hand > NUM_HANDS) Serial.println("Hands 25-48 are on Mega 2");
+        if (BOARD_ID == 1 && hand > NUM_HANDS) Serial.println(F("Hands 25-48 are on Mega 2"));
         else finished = wiringCheck(hand >= 1 && hand <= NUM_HANDS ? hand - 1 : 0, degrees);
         if (finished) signalMega2(degrees);  // Mega 1 only: Mega 2 carries on with 25-48
         break;
@@ -2185,22 +2288,22 @@ void handleCommand(String line) {
     case 'j':
       paused = true;
       if (hand < 1 || hand > NUM_HANDS || space < 0) {
-        Serial.println("Usage: j <hand 1-24> <degrees, - = CCW>");
+        Serial.println(F("Usage: j <hand 1-24> <degrees, - = CCW>"));
         break;
       }
       printHand(hand - 1);
-      Serial.print(": jog ");
+      Serial.print(F(": jog "));
       Serial.println(value, 1);
       jogHand(hand - 1, value, PATTERN_TICK_US);
       break;
 
     case 'n':
       if (!calibrated) {
-        Serial.println("Not calibrated yet - type c");
+        Serial.println(F("Not calibrated yet - type c"));
         break;
       }
       if (hand < 1 || hand > NUM_HANDS || space < 0) {
-        Serial.println("Usage: n <hand 1-24> <degrees, + = further CW>");
+        Serial.println(F("Usage: n <hand 1-24> <degrees, + = further CW>"));
         break;
       }
       homeDegrees[hand - 1] += value;
@@ -2208,14 +2311,14 @@ void handleCommand(String line) {
       if (homeDegrees[hand - 1] >= 360) homeDegrees[hand - 1] -= 360;
       saveCalibration();
       printHand(hand - 1);
-      Serial.print(": home now ");
+      Serial.print(F(": home now "));
       Serial.print(homeDegrees[hand - 1], 2);
-      Serial.println(" (saved) - type h to check");
+      Serial.println(F(" (saved) - type h to check"));
       break;
 
     case 'p':
       if (!homed) {
-        Serial.println("Not homed - type h first");
+        Serial.println(F("Not homed - type h first"));
         break;
       }
       paused = !paused;
@@ -2224,23 +2327,23 @@ void handleCommand(String line) {
 
     case 'r':
       if (hand >= 20 && hand <= 2000) testStepDelayUs = hand;
-      else Serial.println("Usage: r <microseconds, 20-2000> - e.g. r 80");
-      Serial.print("Test speed (w, v, x): ");
+      else Serial.println(F("Usage: r <microseconds, 20-2000> - e.g. r 80"));
+      Serial.print(F("Test speed (w, v, x): "));
       Serial.print(testStepDelayUs);
-      Serial.print(" us per step = ");
+      Serial.print(F(" us per step = "));
       Serial.print(1000000.0 / (testStepDelayUs * 2.0) * 360.0 / STEPS_PER_REV, 0);
-      Serial.println(" deg/s");
+      Serial.println(F(" deg/s"));
       break;
 
     case 'f':
       paused = true;
       disableSteppers();
       homed = false;  // hands may be moved by hand, so positions are unknown
-      Serial.println("Motors off - hands can be turned by hand. Type h to home again.");
+      Serial.println(F("Motors off - hands can be turned by hand. Type h to home again."));
       break;
 
     default:
-      Serial.println("Commands: h c d n j w v x i e g l q r t s y a k z m b u o p f 0-9 (see the top of the sketch)");
+      Serial.println(F("Commands: h c d n j w v x i e g l q r t s y a k z m b u o p f 0-9 (see the top of the sketch)"));
   }
 }
 
@@ -2271,12 +2374,12 @@ void setup() {
   sendPositionToMega2();  // Mega 1 only
   if (fittedMask != ALL_CLOCKS) printFitted();
   if (!calibrated) {
-    Serial.println("Not calibrated yet. Type f to free the motors (or use j to jog),");
-    Serial.println("set top (odd) hands UP and bottom (even) hands DOWN, then type c.");
+    Serial.println(F("Not calibrated yet. Type f to free the motors (or use j to jog),"));
+    Serial.println(F("set top (odd) hands UP and bottom (even) hands DOWN, then type c."));
     return;
   }
 
-  if (homeAll()) Serial.println("Type p to start the pattern, or t to test the hands");
+  if (homeAll()) Serial.println(F("Type p to start the pattern, or t to test the hands"));
 }
 
 // ================= LOOP =================
@@ -2295,12 +2398,39 @@ void onI2CReceive(int count) {
     Serial.remoteLine(buf, n);
     return;
   }
+  if (type == 'A' || type == 'M') {  // a shape or a pattern stage (see SHAPES AND PATTERNS FROM THE ESP32)
+    uint8_t b[5 + NUM_HANDS];
+    uint8_t n = 0;
+    while (Wire.available() && n < sizeof(b)) b[n++] = Wire.read();
+    while (Wire.available()) Wire.read();
+    if (type == 'A' && n == sizeof(i2cShape)) {
+      memcpy(i2cShape, b, n);
+      i2cShapeWaiting = true;
+      stagesLoaded = 0;  // a pattern starts with a shape, then its stages
+      i2cGo = 0;
+      i2cDigit = -1;
+      i2cLetter = 0;
+    } else if (type == 'M' && n == sizeof(b) && b[0] < MAX_STAGES) {
+      Stage &st = stages[b[0]];
+      st.times = b[1];
+      st.span = b[2];
+      st.speedUs = b[3] | (b[4] << 8);
+      memcpy(st.turn, b + 5, NUM_HANDS);
+      stagesLoaded |= 1U << b[0];
+    }
+    return;
+  }
   char value = Wire.read();
   while (Wire.available()) Wire.read();
+  if (type == 'D' || type == 'L') {  // the newest one wins
+    i2cShapeWaiting = false;
+    i2cGo = 0;
+  }
   if (type == 'D' && value >= 0 && value <= 9) {
     i2cDigit = value;
     i2cLetter = 0;    // the newest one wins
-  } else if (type == 'S') i2cAskBusy = true;
+  } else if (type == 'S') i2cAskBusy = value == 1 ? 2 : 1;
+  else if (type == 'G' && value >= 1 && value <= MAX_STAGES) i2cGo = value;
   else if (type == 'L' && ((value >= 'A' && value <= 'Z') || value == '_')) {
     i2cLetter = value;
     i2cDigit = -1;
@@ -2317,8 +2447,13 @@ void onI2CReceive(int count) {
 // I2C interrupt: the ESP32 collects printed output - 1 count byte, then up to 31 bytes
 void onI2CRequest() {
   if (i2cAskBusy) {
-    i2cAskBusy = false;
-    bool busy = handsMoving || i2cLetter || i2cDigit >= 0 || linkPendingMs >= 0 || linkInPulse;
+    bool version = i2cAskBusy == 2;
+    i2cAskBusy = 0;
+    if (version) {
+      Wire.write((uint8_t)0xA1);
+      return;
+    }
+    bool busy = handsMoving || i2cShapeWaiting || i2cLetter || i2cDigit >= 0 || linkPendingMs >= 0 || linkInPulse;
     Wire.write((uint8_t)(busy ? 0xB1 : 0xB0));
     return;
   }
@@ -2334,7 +2469,7 @@ void checkI2C() {
   char letter = i2cLetter;  // letters come to both Megas
   if (letter) {
     i2cLetter = 0;
-    Serial.print("ESP32 says: ");
+    Serial.print(F("ESP32 says: "));
     handleCommand(String(letter));
   }
   if (BOARD_ID != 1) return;
@@ -2348,15 +2483,32 @@ void checkI2C() {
   }
   interrupts();
   if (c) {
-    Serial.print("ESP32 says: ");
+    Serial.print(F("ESP32 says: "));
     Serial.println(c);
     handleCommand(String(c));
   }
   if (d >= 0) {
-    Serial.print("ESP32 says: digit ");
+    Serial.print(F("ESP32 says: digit "));
     Serial.println(d);
     handleCommand(String((char)('0' + d)));  // shows it here and on Mega 2
   }
+}
+
+// Shapes and patterns from the ESP32 (both Megas). After checkLink() and checkI2C(), so a
+// command that was already waiting (e.g. h) is done first and the shape is what's left showing.
+void checkShapes() {
+  uint8_t shape[sizeof(i2cShape)];
+  noInterrupts();
+  bool gotShape = i2cShapeWaiting;
+  i2cShapeWaiting = false;
+  memcpy(shape, i2cShape, sizeof(shape));
+  interrupts();
+  if (gotShape) showRemoteShape(shape);
+  noInterrupts();
+  uint8_t go = i2cShapeWaiting ? 0 : i2cGo;  // a newer shape goes first
+  if (go) i2cGo = 0;
+  interrupts();
+  if (go) startRemotePattern(go);
 }
 
 void loop() {
@@ -2364,6 +2516,7 @@ void loop() {
 
   checkLink();  // Mega 2: start when Mega 1 says so
   checkI2C();   // Mega 1: digit or command from the ESP32
+  checkShapes();  // both: digit, letter or pattern from the ESP32's shapes.h
 
   if (paused || !homed) return;
   patternStep();
