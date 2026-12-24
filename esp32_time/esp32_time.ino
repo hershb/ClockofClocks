@@ -49,7 +49,7 @@
 //                           pattern runs and the time updates are held. p again =
 //                           stop, every board gets its current digit straight away.
 //               p 30        Pattern for 30 s, then back to the time.
-//                           It starts about 10 s after p, once every hand has
+//                           It starts 5 s after p, or later, once every hand has
 //                           reached its box, so all the boards start together.
 //               p 30 10     The same, but keeps showing the time for 10 s first
 //                           (to get to a camera). p 0 10 = no end. p or x cancels.
@@ -92,6 +92,9 @@
 //   led [n]     led 10      Colon LED brightness 0-100 % (0 = off). Saved on the ESP32.
 //               led         Show the brightness.
 //                           Always off while a word or a pattern is showing.
+//   disp [n]    disp 0      Round display off; disp 100 = on. Saved. (Values between don't dim it yet.)
+//               disp        Show the brightness. The display shows the second hand,
+//                           and is black while a word or a pattern is showing.
 //   a           a           Scan I2C: every Mega that answers, with its board/Mega.
 //   b [b]       b           List the boards and which are connected.
 //               b 2         Switch board 2 connected / not connected (until reset).
@@ -161,6 +164,7 @@
 // Wiring: SDA 21 YELLOW, SCL 22 BLUE -> BSS138 level shifter -> every board's ESP1
 //         header (pin 1 YELLOW SDA, 2 BLUE SCL, 3 BLACK GND). One shifter for the whole clock; HV = 5V.
 //         Colon LED: LED_PIN -> 330 ohm -> LED -> GND.
+//         Round display (second hand): SCL 18, SDA 23, CS 17, DC 16, RST 4, BL 19, 3V3 - see display.h.
 //         Power the ESP32 from its USB, or from the board's 5V into VUSB (never both
 //         at once, and not from a Mega's 3V3 - too weak for WiFi).
 
@@ -169,6 +173,7 @@
 #include <Preferences.h>
 #include <time.h>
 #include <sys/time.h>
+#include "display.h"                // the round display with the second hand
 #include "secrets.h"                // const char *WIFI_SSID, *WIFI_PASSWORD
 
 // ================= SETTINGS =================
@@ -313,11 +318,14 @@ unsigned long lastTry[5] = { 0, 0, 0, 0, 0 };
 
 // 2026-12-23: p used to follow o straight away, so each Mega started the pattern as
 // soon as ITS hands reached the boxes and the halves ran out of step. Now every Mega
-// gets there first. One full turn at q's digit speed 400 is 9.2 s - for a slower
-// digit speed make this longer (ms = digit speed x 23 + 1300).
-const unsigned long PATTERN_WAIT_MS = 10500;
+// gets there first. 2026-12-24: instead of always 10.5 s it's now 5 s, or longer if any
+// hand is still moving then (a full turn takes 9.2 s at q's digit speed 400, 4.6 s at 200).
+const unsigned long PATTERN_WAIT_MS = 5000;       // shortest wait
+const unsigned long PATTERN_WAIT_MAX_MS = 40000;  // start anyway after this
+extern unsigned long wordSentMs;    // see WORDS (handsBusy uses it)
+unsigned long patternSentMs = 0;    // when o was sent
+unsigned long patternBusyMs = 0;    // when a hand was last moving
 bool patternWaiting = false;        // o sent, p still to come
-unsigned long patternGoMs = 0;
 unsigned int patternSeconds = 0;
 bool patternDelayed = false;        // p 30 10: still showing the time, pattern to come
 unsigned long patternDelayMs = 0;   // when the hands may start moving
@@ -329,15 +337,22 @@ void startPattern(unsigned int seconds) {
   patternSeconds = seconds;
   sendToBoards(0, 'C', 'o');        // six boxes (this also pauses)...
   patternWaiting = true;            // ...then updatePattern() sends p to every board
-  patternGoMs = millis() + PATTERN_WAIT_MS;
-  Serial.printf("Hands going to the six boxes - pattern starts in %.1f s\n", PATTERN_WAIT_MS / 1000.0);
+  patternSentMs = patternBusyMs = wordSentMs = millis();
+  Serial.printf("Hands going to the six boxes - pattern starts in %lu s, or when they have all arrived\n", PATTERN_WAIT_MS / 1000);
 }
 
 // Starts every board together once all the hands have had time to reach the boxes
 void updatePattern() {
   if (patternDelayed && (long)(millis() - patternDelayMs) >= 0) startPattern(patternSeconds);
   if (!patternMode) { patternWaiting = false; return; }   // stopped while waiting (p, x)
-  if (!patternWaiting || (long)(millis() - patternGoMs) < 0) return;
+  static unsigned long lastPoll = 0;
+  if (!patternWaiting || millis() - lastPoll < 50) return;
+  lastPoll = millis();
+  if (millis() - patternSentMs < PATTERN_WAIT_MAX_MS) {
+    if (handsBusy()) patternBusyMs = millis();
+    if (millis() - patternBusyMs < 300) return;               // still for 0.3 s = arrived
+    if (millis() - patternSentMs < PATTERN_WAIT_MS) return;
+  }
   patternWaiting = false;
   sendToBoards(0, 'C', 'p');
   patternEndMs = patternSeconds ? millis() + patternSeconds * 1000UL : 0;
@@ -620,6 +635,20 @@ void ledCommand(String arg) {
   Serial.printf("Colon LED brightness %d %%\n", ledPercent);
 }
 
+// disp = show the round display's brightness, disp 40 = set and save it
+void dispCommand(String arg) {
+  arg.trim();
+  if (arg.length()) {
+    if (!isDigit(arg.charAt(0)) || arg.toInt() > 100) {
+      Serial.println("Usage: disp <0-100>, e.g. disp 40 (0 = off)");
+      return;
+    }
+    dispPercent = arg.toInt();
+    prefs.putInt("disp", dispPercent);
+  }
+  Serial.printf("Round display brightness %d %%\n", dispPercent);
+}
+
 // Colon LED locked to the real second (uses the sub-second part of the time)
 void updateLed() {
   if (wordMode || patternMode) {     // only the time has a colon
@@ -665,8 +694,8 @@ void handleLine(String line) {
     if (line == "@") {
       Serial.printf("Back to the ESP32 (stopped talking to board %d)\n", talkBoard);
       talkBoard = 0;
-    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ") || line.startsWith("led")) {   // a Mega would run w, s, r or l
-      Serial.println("word, say, reveal and led are ESP32 commands - type @ on its own first");
+    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ") || line.startsWith("led") || line.startsWith("disp")) {   // a Mega would run w, s, r, l or d
+      Serial.println("word, say, reveal, led and disp are ESP32 commands - type @ on its own first");
     } else if (line.length()) {
       sendTalkLine(line);
     }
@@ -702,6 +731,10 @@ void handleLine(String line) {
   }
   if (line.startsWith("reveal")) {
     sayWords(line.substring(6), true);
+    return;
+  }
+  if (line.startsWith("disp")) {
+    dispCommand(line.substring(4));
     return;
   }
   if (line.startsWith("led")) {
@@ -797,7 +830,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
@@ -806,6 +839,7 @@ void setup() {
   prefs.begin("clock");
   ledPercent = constrain(prefs.getInt("led", LED_DEFAULT), 0, 100);
   ledcAttach(LED_PIN, 5000, 12);
+  startDisplay(constrain(prefs.getInt("disp", 100), 0, 100));
   esp_log_level_set("i2c.master", ESP_LOG_NONE);  // the ESP32 library's own "nack" messages
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(100000);
@@ -821,6 +855,7 @@ void loop() {
   updateWords();
   updateClock();
   updateLed();
+  updateDisplay(!wordMode && !patternMode, timeValid);
   pollTalkBoard();
   if (Serial.available()) handleLine(Serial.readStringUntil('\n'));
 }
