@@ -1,6 +1,6 @@
 // Round 240x240 display (GC9A01 driver): a second hand sweeping with the real time.
-// Used by esp32_time.ino. The drawing is the same as in round_display_test, which is
-// the sketch to use if the display ever needs testing on its own (colours, wiring).
+// Used by esp32_time.ino. The drawing is as in round_display_test (apart from the hand's
+// shape), which is the sketch to use if the display ever needs testing on its own (colours, wiring).
 //
 // Library: Adafruit GC9A01A (needs Adafruit GFX and BusIO).
 // Wiring: VCC 3V3, GND GND, SCL/CLK 18, SDA/DIN 23, CS 17, DC 16, RST 4, BL 19.
@@ -25,10 +25,11 @@ const uint32_t SPI_HZ = 40000000;   // try 20000000 if the picture has errors
 const int SIZE = 240;
 const float CENTRE = 119.5;         // the middle is between pixels 119 and 120
 
-const float HAND_LENGTH = 100;      // pixels from the centre
+const float HAND_LENGTH = 115;      // pixels from the centre
 const float HAND_TAIL = 0;         // the short end past the centre
-const float HAND_WIDTH = 10;
-const float HUB_RADIUS = 6;
+const float HAND_WIDTH = 20;
+const float HUB_RADIUS = 10;
+const float SHAFT_DIAMETER = 5;     // black dot in the middle of the hub, like the motor's shaft (0 = none)
 const uint8_t HAND_RGB[3] = { 255, 255, 255 };   // white
 
 const unsigned long FRAME_MS = 25;  // a new picture every 25 ms = 40 a second
@@ -50,9 +51,21 @@ float lineCover(float px, float py, float dx, float dy, float from, float to, fl
   return min(1.0f, edge - sqrtf(d2));
 }
 
+// The hand: round at the hub end, cut off square at HAND_LENGTH
+float handCover(float px, float py, float dx, float dy) {
+  float along = px * dx + py * dy;
+  if (along < HAND_LENGTH - HAND_WIDTH) return lineCover(px, py, dx, dy, -HAND_TAIL, HAND_LENGTH, HAND_WIDTH);
+  float side = constrain(HAND_WIDTH / 2 + 0.5f - fabsf(px * dy - py * dx), 0.0f, 1.0f);
+  float end = constrain(HAND_LENGTH + 0.5f - along, 0.0f, 1.0f);
+  return side * end;
+}
+
+bool graticule = true;              // grat on / grat off: the marks round the edge
+
 // 60 marks, every fifth one longer and brighter
 void makeFace() {
   memset(face, 0, SIZE * SIZE);
+  if (!graticule) return;           // plain black face
   for (int i = 0; i < 60; i++) {
     bool big = i % 5 == 0;
     float a = i * TWO_PI / 60;
@@ -79,9 +92,11 @@ void drawArea(int x0, int y0, int x1, int y1, float dx, float dy) {
     float py = y - CENTRE;
     for (int x = x0; x <= x1; x++) {
       float px = x - CENTRE;
-      float cover = lineCover(px, py, dx, dy, -HAND_TAIL, HAND_LENGTH, HAND_WIDTH);
+      float cover = handCover(px, py, dx, dy);
       if (cover < 1 && fabsf(px) <= HUB_RADIUS + 1 && fabsf(py) <= HUB_RADIUS + 1)
         cover = max(cover, lineCover(px, py, dx, dy, 0, 0, HUB_RADIUS * 2));
+      if (SHAFT_DIAMETER > 0)       // + 0.5 so that a 2-pixel dot is solid black
+        cover *= 1 - lineCover(px, py, dx, dy, 0, 0, SHAFT_DIAMETER + 0.5);
       int f = face[y * SIZE + x];
       int r = f, g = f, b = f;
       if (cover > 0) {
@@ -103,7 +118,7 @@ bool wholeScreen = true;            // draw everything next time
 void drawHand(float seconds) {
   float a = seconds * TWO_PI / 60;
   float dx = sinf(a), dy = -cosf(a);
-  const float m = HUB_RADIUS + 2;   // room for the hand's width and the hub
+  const float m = max(HUB_RADIUS, HAND_WIDTH / 2) + 2;   // room for the hand's width and the hub
   int x0 = max(0, (int)(CENTRE + min(dx * HAND_LENGTH, -dx * HAND_TAIL) - m));
   int x1 = min(SIZE - 1, (int)(CENTRE + max(dx * HAND_LENGTH, -dx * HAND_TAIL) + m));
   int y0 = max(0, (int)(CENTRE + min(dy * HAND_LENGTH, -dy * HAND_TAIL) - m));
@@ -121,8 +136,17 @@ void setBacklight(int percent) {
   ledcWrite(DISP_BL_PIN, 4095L * percent * percent / 10000);
 }
 
-void startDisplay(int percent) {
+// Shows or hides the marks straight away
+void setGraticule(bool on) {
+  graticule = on;
+  if (!face) return;
+  makeFace();
+  wholeScreen = true;
+}
+
+void startDisplay(int percent, bool marks) {
   dispPercent = percent;
+  graticule = marks;
   ledcAttach(DISP_BL_PIN, 5000, 12);
   setBacklight(0);                  // dark until there's something to show
   face = (uint8_t *)malloc(SIZE * SIZE);
@@ -153,7 +177,8 @@ void updateDisplay(bool show, bool synced) {
       lastPercent = -1;
     }
   } else if (state == 1) {
-    if (lastState != 1) {
+    if (wholeScreen) {
+      wholeScreen = false;
       static uint16_t row[SIZE];
       tft.startWrite();
       tft.setAddrWindow(0, 0, SIZE, SIZE);

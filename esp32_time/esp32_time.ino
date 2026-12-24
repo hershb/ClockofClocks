@@ -95,6 +95,8 @@
 //   disp [n]    disp 0      Round display off; disp 100 = on. Saved. (Values between don't dim it yet.)
 //               disp        Show the brightness. The display shows the second hand,
 //                           and is black while a word or a pattern is showing.
+//   grat        grat off    Graticule (the marks round the second hand) off; grat on =
+//                           on; grat = show the setting. Saved.
 //   a           a           Scan I2C: every Mega that answers, with its board/Mega.
 //   b [b]       b           List the boards and which are connected.
 //               b 2         Switch board 2 connected / not connected (until reset).
@@ -649,6 +651,20 @@ void dispCommand(String arg) {
   Serial.printf("Round display brightness %d %%\n", dispPercent);
 }
 
+// grat = show the setting, grat on / grat off = set and save it
+void gratCommand(String arg) {
+  arg.trim();
+  arg.toLowerCase();
+  if (arg == "on" || arg == "off") {
+    setGraticule(arg == "on");
+    prefs.putBool("grat", graticule);
+  } else if (arg.length()) {
+    Serial.println("Usage: grat on or grat off");
+    return;
+  }
+  Serial.printf("Graticule %s\n", graticule ? "ON" : "off");
+}
+
 // Colon LED locked to the real second (uses the sub-second part of the time)
 void updateLed() {
   if (wordMode || patternMode) {     // only the time has a colon
@@ -694,8 +710,8 @@ void handleLine(String line) {
     if (line == "@") {
       Serial.printf("Back to the ESP32 (stopped talking to board %d)\n", talkBoard);
       talkBoard = 0;
-    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ") || line.startsWith("led") || line.startsWith("disp")) {   // a Mega would run w, s, r, l or d
-      Serial.println("word, say, reveal, led and disp are ESP32 commands - type @ on its own first");
+    } else if (line.startsWith("word ") || line.startsWith("say ") || line.startsWith("reveal ") || line.startsWith("led") || line.startsWith("disp") || line.startsWith("grat")) {   // a Mega would run w, s, r, l, d or g
+      Serial.println("word, say, reveal, led, disp and grat are ESP32 commands - type @ on its own first");
     } else if (line.length()) {
       sendTalkLine(line);
     }
@@ -731,6 +747,10 @@ void handleLine(String line) {
   }
   if (line.startsWith("reveal")) {
     sayWords(line.substring(6), true);
+    return;
+  }
+  if (line.startsWith("grat")) {
+    gratCommand(line.substring(4));
     return;
   }
   if (line.startsWith("disp")) {
@@ -830,7 +850,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100], grat [on/off], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
@@ -839,7 +859,7 @@ void setup() {
   prefs.begin("clock");
   ledPercent = constrain(prefs.getInt("led", LED_DEFAULT), 0, 100);
   ledcAttach(LED_PIN, 5000, 12);
-  startDisplay(constrain(prefs.getInt("disp", 100), 0, 100));
+  startDisplay(constrain(prefs.getInt("disp", 100), 0, 100), prefs.getBool("grat", true));
   esp_log_level_set("i2c.master", ESP_LOG_NONE);  // the ESP32 library's own "nack" messages
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(100000);
