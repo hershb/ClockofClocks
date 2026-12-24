@@ -15,7 +15,7 @@ PARK = (225, 225)
 
 # Closed paths. "10-13" = every clock from 10 to 13 in a straight line (also diagonal).
 PATHS = {
- 'A': ["05-01 10-20 31-35 25 24 14 15", "11-21 22 23-13 12"],
+ 'A': ["05-01 10-20 31-35 25-23 13-15", "11-21 22-12"],
  'B': ["00-20 31-34 25-05 04-01", "11-21 22-12", "13-23 24-14"],
  'C': ["01 10-30 31-11 12-14 24-34 35-15 04-02"],
  'D': ["00-20 31-34 25-05 04-01", "11-21 22-24 14-12"],
@@ -49,6 +49,7 @@ OPEN['W'] = ([re.sub(r'(\d)(\d)', lambda m: m[1] + str(5 - int(m[2])), p) for p 
              {k[0] + str(5 - int(k[1])): 180 - a if a < 180 else 540 - a for k, a in OPEN['M'][1].items()})
 # Hands that don't follow the path
 SET = {
+ 'A': {'00': (315, 315), '30': (45, 45)},   # the unused corners point outwards
  'B': {'32': (0, 225), '33': (315, 180)},   # waist pulled in, as on the 8
  'Q': {'24': (315, 135), '35': (315, 315)}, # the tail
 }

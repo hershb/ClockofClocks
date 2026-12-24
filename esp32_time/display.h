@@ -27,7 +27,7 @@ const float CENTRE = 119.5;         // the middle is between pixels 119 and 120
 
 const float HAND_LENGTH = 115;      // pixels from the centre
 const float HAND_TAIL = 0;         // the short end past the centre
-const float HAND_WIDTH = 30;
+const float HAND_WIDTH = 20;
 const float HUB_RADIUS = 10;
 const float SHAFT_DIAMETER = 5;     // black dot in the middle of the hub, like the motor's shaft (0 = none)
 const uint8_t HAND_RGB[3] = { 255, 255, 255 };   // white
