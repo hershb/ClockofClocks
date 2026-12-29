@@ -9,7 +9,8 @@ const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
   body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; gap: 10px;
          padding: 12px; background: #14161a; color: #e8e8e8; font: 16px system-ui, sans-serif; }
   h1 { font-size: 18px; margin: 0; display: flex; justify-content: space-between; }
-  #state { font-weight: normal; font-size: 14px; color: #9aa; }
+  #state { font-weight: normal; font-size: 14px; color: #ff5c5c; }
+  #state.on { color: #4cd964; }
   #log { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 10px; background: #000; border-radius: 8px;
          font: 13px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   #quick { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -29,6 +30,7 @@ const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
   autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"><button>Send</button></form>
 <script>
 const $ = id => document.getElementById(id), log = $('log'), box = $('c');
+const state = (t, on) => { $('state').textContent = t; $('state').className = on ? 'on' : ''; };   // on = green, otherwise red
 let pos = 0, busy = false, old = [], at = 0;
 async function poll() {
   if (busy || document.hidden) return;
@@ -42,8 +44,8 @@ async function poll() {
       log.textContent = (log.textContent + text.replace(/\r/g, '')).slice(-40000);
       if (end) log.scrollTop = log.scrollHeight;
     }
-    $('state').textContent = 'connected';
-  } catch (e) { $('state').textContent = 'not answering'; }
+    state('Connected', true);
+  } catch (e) { state('not answering'); }
   busy = false;
 }
 async function send(c) {
@@ -52,7 +54,7 @@ async function send(c) {
     if (!r.ok) throw 0;
     setTimeout(poll, 150);
     return true;
-  } catch (e) { $('state').textContent = 'not sent - try again'; return false; }
+  } catch (e) { state('not sent - try again'); return false; }
 }
 $('quick').onclick = e => { if (e.target.dataset.c) send(e.target.dataset.c); };
 $('f').onsubmit = async e => {
