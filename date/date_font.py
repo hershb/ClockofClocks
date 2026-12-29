@@ -11,7 +11,9 @@ FONT = 'C:/Windows/Fonts/DejaVuSansCondensed-Bold.ttf'
 NAMES = 'MONDAYTUESDAYWEDNESDAYTHURSDAYFRIDAYSATURDAYSUNDAY' \
         'JANUARYFEBRUARYMARCHAPRILMAYJUNEJULYAUGUSTSEPTEMBEROCTOBERNOVEMBERDECEMBER'
 FONTS = [('NAME', 20, ''.join(sorted(set(NAMES)))),   # name, height of a capital in pixels, characters
-         ('DAY', 88, '0123456789')]
+         ('DAY', 88, '0123456789'),
+         ('DAY2', 70, '0123456789'),                  # the day when the pattern lines are showing
+         ('SMALL', 12, ' *-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ')]   # the pattern lines; * is drawn as a middle dot
 
 def sized(height):
     """The font size that makes a capital this many pixels high."""
@@ -30,14 +32,16 @@ out = ['// Made by date/date_font.py - change the sizes there. DejaVu Sans Conde
        'struct DateFont { const Glyph *glyphs; int count; const uint8_t *bits; int height; };', '']
 for name, height, chars in FONTS:
     f = sized(height); data = []; glyphs = []; pad = 2     # rounded tops and bottoms stick out a little
-    for c in chars:
+    for char in chars:
+        c = '\u00b7' if char == '*' else char
         x0, y0, x1, y1 = f.getbbox(c, anchor='ls')
+        if c == ' ': x0 = x1 = 0                           # nothing to draw, only its advance
         up = max(0, y1 - pad) if c == 'J' else 0           # this font's J hangs below the line: lift it
         w = x1 - x0
-        im = Image.new('L', (w, height + 2 * pad), 0)
+        im = Image.new('L', (max(w, 1), height + 2 * pad), 0)
         ImageDraw.Draw(im).text((-x0, height + pad - up), c, fill=255, font=f, anchor='ls')
         if up: im.paste(0, (0, 0, w, pad))                 # ...and cut it to the height of the others
-        glyphs.append(f"  {{ '{c}', {w}, {x0}, {round(f.getlength(c))}, {len(data)} }},")
+        glyphs.append(f"  {{ '{char}', {w}, {x0}, {round(f.getlength(c))}, {len(data)} }},")
         for y in range(im.height):
             row = [(im.getpixel((x, y)) + 8) // 17 for x in range(w)] + [0] * (w % 2)
             data += [row[i] << 4 | row[i + 1] for i in range(0, len(row), 2)]

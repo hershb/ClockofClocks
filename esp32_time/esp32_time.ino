@@ -71,7 +71,8 @@
 //                           Saved, so it's still on after a power cut. A word that is
 //                           showing isn't interrupted. h, midnight and p keep pat's pattern.
 //               p off       Off, and stops a pattern that is running (x does this too).
-//                           p on its own stops only the running one. t shows the setting.
+//                           p on its own stops only the running one. t shows the setting,
+//                           and so does the date display, under the month.
 //               p wave      "wave" now, until p.   p wave 30 = now, for 30 s.
 //   pat         pat         List the patterns in shapes.h and which one is used.
 //               pat wave    Use the pattern "wave" from now on, for p, h, midnight and
@@ -731,6 +732,7 @@ void setEvery(int which, int minutes, int seconds) {
   everyPattern = which;
   everyMinutes = minutes;
   everySeconds = seconds;
+  setDatePattern(PATTERNS[which].name, minutes, seconds);   // shown under the date
   prefs.putString("everyPat", PATTERNS[which].name);
   prefs.putInt("everyMin", minutes);
   prefs.putInt("everySec", seconds);
@@ -1177,6 +1179,7 @@ void setup() {
     if (chosen == PATTERNS[i].name) patternChosen = i;
     if (repeating == PATTERNS[i].name) everyPattern = i;
   }
+  setDatePattern(PATTERNS[everyPattern].name, everyMinutes, everySeconds);
   ledcAttach(LED_PIN, 5000, 12);
   holdDateDisplay();
   startDisplay(constrain(prefs.getInt("disp", 100), 0, 100), prefs.getBool("grat", true));
