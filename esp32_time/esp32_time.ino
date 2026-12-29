@@ -107,7 +107,7 @@
 //   led [n]     led 10      Colon LED brightness 0-100 % (0 = off). Saved on the ESP32.
 //               led         Show the brightness.
 //                           Always off while a word or a pattern is showing.
-//   disp [n]    disp 0      Round display off; disp 100 = on. Saved. (Values between don't dim it yet.)
+//   disp [n]    disp 0      Both round displays off; disp 100 = on. Saved. (Values between don't dim it yet.)
 //               disp        Show the brightness. The display shows the second hand,
 //                           and is black while a word or a pattern is showing.
 //   grat        grat off    Graticule (the marks round the second hand) off; grat on =
@@ -182,6 +182,7 @@
 //         header (pin 1 YELLOW SDA, 2 BLUE SCL, 3 BLACK GND). One shifter for the whole clock; HV = 5V.
 //         Colon LED: LED_PIN -> 330 ohm -> LED -> GND.
 //         Round display (second hand): SCL 18, SDA 23, CS 17, DC 16, RST 4, BL 19, 3V3 - see display.h.
+//         Date display: the same wires, but CS 25 and BL not connected - see date_display.h.
 //         Power the ESP32 from its USB, or from the board's 5V into VUSB (never both
 //         at once, and not from a Mega's 3V3 - too weak for WiFi).
 
@@ -194,6 +195,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include "display.h"                // the round display with the second hand
+#include "date_display.h"           // the second round display with the date
 #include "shapes.h"                 // the digits, letters and patterns
 #include "webpage.h"                // the command page
 #include "secrets.h"                // const char *WIFI_SSID, *WIFI_PASSWORD, #define OTA_PASSWORD
@@ -1094,12 +1096,14 @@ void setup() {
   String chosen = prefs.getString("pat", "");
   for (int i = 0; i < PATTERN_COUNT; i++) if (chosen == PATTERNS[i].name) patternChosen = i;
   ledcAttach(LED_PIN, 5000, 12);
+  holdDateDisplay();
   startDisplay(constrain(prefs.getInt("disp", 100), 0, 100), prefs.getBool("grat", true));
+  startDateDisplay();
   esp_log_level_set("i2c.master", ESP_LOG_NONE);  // the ESP32 library's own "nack" messages
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(100000);
 
-  Serial.println("ESP32 time master");
+  Serial.println("ESP32 time master, compiled " __DATE__ " " __TIME__);
   configTzTime(TIME_ZONE, NTP_1, NTP_2);   // SNTP keeps the clock synced in the background
   connectWiFi();
 }
@@ -1112,6 +1116,7 @@ void loop() {
   updateClock();
   updateLed();
   updateDisplay(!wordMode && !patternMode, timeValid);
+  updateDateDisplay(!wordMode && !patternMode, timeValid);
   pollTalkBoard();
   if (Serial.available()) handleLine(Serial.readStringUntil('\n'));
 }

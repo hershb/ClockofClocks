@@ -22,6 +22,8 @@ const int DISP_RST_PIN = 4;  // PURPLE
 const int DISP_BL_PIN = 19;  // BROWN
 const uint32_t SPI_HZ = 40000000;   // try 20000000 if the picture has errors
 
+const bool TURN_180 = true;         // true = 60 is opposite the connector, false = at the connector
+
 const int SIZE = 240;
 const float CENTRE = 119.5;         // the middle is between pixels 119 and 120
 
@@ -116,7 +118,7 @@ void drawArea(int x0, int y0, int x1, int y1, float dx, float dy) {
 int oldX0, oldY0, oldX1, oldY1;
 bool wholeScreen = true;            // draw everything next time
 void drawHand(float seconds) {
-  float a = seconds * TWO_PI / 60;
+  float a = (seconds + (TURN_180 ? 30 : 0)) * TWO_PI / 60;   // the marks look the same either way up
   float dx = sinf(a), dy = -cosf(a);
   const float m = max(HUB_RADIUS, HAND_WIDTH / 2) + 2;   // room for the hand's width and the hub
   int x0 = max(0, (int)(CENTRE + min(dx * HAND_LENGTH, -dx * HAND_TAIL) - m));
