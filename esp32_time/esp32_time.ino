@@ -110,6 +110,7 @@
 //   disp [n]    disp 0      Both round displays off; disp 100 = on. Saved. (Values between don't dim it yet.)
 //               disp        Show the brightness. The display shows the second hand,
 //                           and is black while a word or a pattern is showing.
+//               disp test   Each display shows the number of the pin its CS is on, for 20 s.
 //   grat        grat off    Graticule (the marks round the second hand) off; grat on =
 //                           on; grat = show the setting. Saved.
 //   a           a           Scan I2C: every Mega that answers, with its board/Mega.
@@ -803,6 +804,11 @@ void ledCommand(String arg) {
 // disp = show the round display's brightness, disp 40 = set and save it
 void dispCommand(String arg) {
   arg.trim();
+  if (arg == "test") {
+    Serial.println("Display test, 20 s: each round display shows the number of the pin its CS is on");
+    startDisplayTest();
+    return;
+  }
   if (arg.length()) {
     if (!isDigit(arg.charAt(0)) || arg.toInt() > 100) {
       Serial.println("Usage: disp <0-100>, e.g. disp 40 (0 = off)");
@@ -1085,7 +1091,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], pat [name], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100], grat [on/off], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], pat [name], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100/test], grat [on/off], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
@@ -1115,8 +1121,10 @@ void loop() {
   updateWords();
   updateClock();
   updateLed();
-  updateDisplay(!wordMode && !patternMode, timeValid);
-  updateDateDisplay(!wordMode && !patternMode, timeValid);
+  if (!displayTestRunning()) {
+    updateDisplay(!wordMode && !patternMode, timeValid);
+    updateDateDisplay(!wordMode && !patternMode, timeValid);
+  }
   pollTalkBoard();
   if (Serial.available()) handleLine(Serial.readStringUntil('\n'));
 }

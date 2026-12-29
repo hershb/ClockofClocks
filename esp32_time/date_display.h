@@ -10,8 +10,8 @@
 #include "display.h"
 #include "datefont.h"               // the lettering, made by date/date_font.py
 
-const int DATE_CS_PIN = 25;
-const bool DATE_TURN_180 = false;    // true = the top of the picture is opposite the connector, false = at the connector
+const int DATE_CS_PIN = 26;
+const bool DATE_TURN_180 = true;     // true = the top of the picture is opposite the connector, false = at the connector
 
 // Middle of each line, in pixels from the top (120 = middle of the display)
 const int DATE_WEEKDAY_Y = 55;
@@ -84,9 +84,56 @@ void startDateDisplay() {
   dateTft.fillScreen(0);
 }
 
+// ================= DISPLAY TEST (disp test) =================
+// Every pin below in turn: sets up whatever display has its CS there and writes the pin's number
+// on it, on a coloured background. So each display shows which pin its CS is really on.
+// 17 = red, 25 = green, 26 = blue, 27 = purple. The SPI is slow (4 MHz), so long wires can't
+// spoil it. Afterwards both displays are set up again, also one that was plugged in late.
+const int TEST_CS_PINS[] = { 17, 25, 26, 27 };
+const uint16_t TEST_COLOURS[] = { 0xC000, 0x0500, 0x001F, 0x8010 };
+const unsigned long TEST_MS = 20000;
+unsigned long displayTestMs = 0;    // when the test was drawn, 0 = not testing
+int dateShown = 0;                  // date on the display as yyyymmdd, 0 = black
+
+void startDisplayTest() {
+  for (int pin : TEST_CS_PINS) {    // nobody listens until it's their turn
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, HIGH);
+  }
+  pinMode(DISP_RST_PIN, OUTPUT);    // reset both
+  digitalWrite(DISP_RST_PIN, LOW);
+  delay(50);
+  digitalWrite(DISP_RST_PIN, HIGH);
+  delay(200);
+  for (int i = 0; i < 4; i++) {
+    Adafruit_GC9A01A t(&SPI, DISP_DC_PIN, TEST_CS_PINS[i], -1);
+    t.begin(4000000);
+    t.fillScreen(TEST_COLOURS[i]);
+    t.setTextColor(0xFFFF);
+    t.setTextSize(10);              // 60 x 80 pixels a digit
+    t.setCursor(65, 85);
+    t.print(TEST_CS_PINS[i]);
+  }
+  displayTestMs = millis();
+}
+
+// true while the test is showing. Sets the displays up again at the end.
+bool displayTestRunning() {
+  if (!displayTestMs) return false;
+  if (millis() - displayTestMs < TEST_MS) return true;
+  displayTestMs = 0;
+  for (int pin : TEST_CS_PINS) if (pin != DISP_CS_PIN && pin != DATE_CS_PIN) pinMode(pin, INPUT);
+  tft.begin(SPI_HZ);                // resets both
+  tft.fillScreen(0);
+  startDateDisplay();
+  wholeScreen = true;
+  dateShown = 0;
+  Serial.println("Display test finished");
+  return false;
+}
+
 // Called often, with the same values as updateDisplay()
 void updateDateDisplay(bool show, bool synced) {
-  static int shown = 0;             // date on the display as yyyymmdd, 0 = black
   int want = 0;
   struct tm t;
   if (show && synced && dispPercent > 0) {
@@ -94,8 +141,8 @@ void updateDateDisplay(bool show, bool synced) {
     localtime_r(&now, &t);
     want = (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
   }
-  if (want == shown) return;
+  if (want == dateShown) return;
   if (want) drawDate(t);
   else dateTft.fillScreen(0);
-  shown = want;
+  dateShown = want;
 }
