@@ -65,6 +65,14 @@
 //                           reached its place, so all the boards start together.
 //               p 30 10     The same, but keeps showing the time for 10 s first
 //                           (to get to a camera). p 0 10 = no end. p or x cancels.
+//   p <name> <min> <s>      REPEATING pattern:
+//               p wave 10 20    The pattern "wave" every 10 minutes for 20 s, then back to
+//                           the time. Counted from midnight, so 10 = at :00, :10, :20 ...
+//                           Saved, so it's still on after a power cut. A word that is
+//                           showing isn't interrupted. h, midnight and p keep pat's pattern.
+//               p off       Off, and stops a pattern that is running (x does this too).
+//                           p on its own stops only the running one. t shows the setting.
+//               p wave      "wave" now, until p.   p wave 30 = now, for 30 s.
 //   pat         pat         List the patterns in shapes.h and which one is used.
 //               pat wave    Use the pattern "wave" from now on, for p, h, midnight and
 //                           say ... +10. Saved. A running pattern isn't changed.
@@ -89,7 +97,7 @@
 //                           one letter at a time: L, LO, LOV, LOVE. /5 works too.
 //                           The seconds count from when all the hands have arrived.
 //                           Needs the 2026-12-23 sketches on the Megas.
-//   x           x           TIME ONLY: stop any pattern or word, hourly pattern off, and
+//   x           x           TIME ONLY: stop any pattern or word, h and repeating pattern off, and
 //                           send every board its digit (always - doesn't flip
 //                           anything on/off like p and h do).
 //   q [p] [d] [h] q         Show the speeds of both Megas of every board, labelled
@@ -183,7 +191,7 @@
 //         header (pin 1 YELLOW SDA, 2 BLUE SCL, 3 BLACK GND). One shifter for the whole clock; HV = 5V.
 //         Colon LED: LED_PIN -> 330 ohm -> LED -> GND.
 //         Round display (second hand): SCL 18, SDA 23, CS 17, DC 16, RST 4, BL 19, 3V3 - see display.h.
-//         Date display: the same wires, but CS 25 and BL not connected - see date_display.h.
+//         Date display: the same wires, but CS 26 and BL not connected - see date_display.h.
 //         Power the ESP32 from its USB, or from the board's 5V into VUSB (never both
 //         at once, and not from a Mega's 3V3 - too weak for WiFi).
 
@@ -397,6 +405,9 @@ unsigned int hourlySeconds = 20;
 const unsigned int MIDNIGHT_SECONDS = 10;   // pattern every midnight, always on (0 = never)
 const int MIDNIGHT_START_S = 20;    // 0000 first: up to 10 s to draw it (at q's 400) + 10 s to look at it
 int lastHourlyHour = -1;           // hour*60 + minute of the last one, so it runs once
+int everyMinutes = 0;              // p wave 10 20: pattern every so many minutes (0 = off), saved
+int everySeconds = 20;              // ...for this long
+int everyPattern = 0;               // ...which of PATTERNS
 bool hourlyEveryMinute = false;     // h m: test - every minute instead of every hour
 int sentDigit[5] = { -1, -1, -1, -1, -1 };    // digit each board last accepted (-1 = send now)
 unsigned long lastTry[5] = { 0, 0, 0, 0, 0 };
@@ -483,15 +494,17 @@ void patCommand(String arg) {
   Serial.println("  (* = used by p, h, midnight and + after words)");
 }
 
-void startPattern(unsigned int seconds) {
+// which = one of PATTERNS, -1 = the one chosen with pat
+void startPattern(unsigned int seconds, int which = -1) {
+  if (which < 0) which = patternChosen;
   patternMode = true;
   wordMode = false;                 // the pattern takes over from a word
   patternDelayed = false;
   patternEndMs = 0;                 // set when the pattern really starts
   patternSeconds = seconds;
-  const Pattern &pattern = PATTERNS[patternChosen];
+  const Pattern &pattern = PATTERNS[which];
   patternFromHere = patternOK(pattern) && allMegasTakeShapes();
-  patternSent = patternChosen;
+  patternSent = which;
   if (patternFromHere) sendPattern(pattern);   // the hands go to the start shape...
   else {
     Serial.println("Using the pattern stored in the Megas");
@@ -709,6 +722,58 @@ void printBoards() {
   }
 }
 
+void printEvery() {
+  if (everyMinutes) Serial.printf("  repeating pattern: %s every %d min for %d s (p off = stop)\n", PATTERNS[everyPattern].name, everyMinutes, everySeconds);
+  else Serial.println("  repeating pattern off");
+}
+
+void setEvery(int which, int minutes, int seconds) {
+  everyPattern = which;
+  everyMinutes = minutes;
+  everySeconds = seconds;
+  prefs.putString("everyPat", PATTERNS[which].name);
+  prefs.putInt("everyMin", minutes);
+  prefs.putInt("everySec", seconds);
+}
+
+// p wave 10 20 = repeating, p wave = now, p wave 30 = now for 30 s, p off = repeating off
+void namedPattern(String arg) {
+  arg.toLowerCase();
+  if (arg == "off") {
+    setEvery(everyPattern, 0, everySeconds);
+    patternDelayed = false;
+    if (patternMode) stopPattern();
+    printEvery();
+    return;
+  }
+  int sp = arg.indexOf(' ');
+  String name = sp < 0 ? arg : arg.substring(0, sp);
+  String rest = sp < 0 ? String("") : arg.substring(sp + 1);
+  int which = -1;
+  for (int i = 0; i < PATTERN_COUNT; i++) if (name == PATTERNS[i].name) which = i;
+  if (which < 0) {
+    Serial.printf("There is no pattern %s. There are:", name.c_str());
+    for (int i = 0; i < PATTERN_COUNT; i++) Serial.printf(" %s", PATTERNS[i].name);
+    Serial.println();
+    return;
+  }
+  int first = 0, seconds = 0;
+  char extra;
+  int n = rest.length() ? sscanf(rest.c_str(), "%d %d %c", &first, &seconds, &extra) : 0;
+  if (n < 0 || n > 2 || (rest.length() && n == 0) || (n == 1 && rest != String(first)) || (n >= 1 && first < 1) || (n == 2 && (first > 720 || seconds < 1))) {
+    Serial.println("Usage: p <name> <every how many minutes, 1-720> <seconds>, e.g. p wave 10 20; p <name> [seconds] = now; p off");
+    return;
+  }
+  if (!patternOK(PATTERNS[which])) return;
+  if (n < 2) { startPattern(first, which); return; }
+  if (seconds > first * 60 - 30) {  // the hands need time to get there and back
+    Serial.printf("Too long: every %d min leaves room for at most %d s\n", first, first * 60 - 30);
+    return;
+  }
+  setEvery(which, first, seconds);
+  printEvery();
+}
+
 void printTime() {
   struct tm t;
   if (!getTime(t)) { Serial.println("Time not synced yet"); return; }
@@ -720,6 +785,7 @@ void printTime() {
   Serial.printf("  pattern in use: %s (pat = list)\n", PATTERNS[patternChosen].name);
   Serial.printf("  hourly pattern %s (%u s)%s\n", hourlyPattern ? "ON" : "off", hourlySeconds,
                 hourlyEveryMinute ? " - every minute (test)" : "");
+  printEvery();
   if (MIDNIGHT_SECONDS > 0) Serial.printf("  midnight pattern ON (%u s)\n", MIDNIGHT_SECONDS);
   printBoards();
 }
@@ -737,12 +803,14 @@ void updateClock() {
     bool midnightMinute = MIDNIGHT_SECONDS > 0 && nowKey == 0;
     bool midnight = midnightMinute && t.tm_sec >= MIDNIGHT_START_S;
     bool hourly = !midnightMinute && hourlyPattern && (t.tm_min == 0 || hourlyEveryMinute);
-    if (midnight || hourly) {
+    // Only as the minute starts, so switching it on or a word ending doesn't start one late
+    bool every = !midnightMinute && !hourly && everyMinutes && nowKey % everyMinutes == 0 && t.tm_sec < 5 && !wordMode;
+    if (midnight || hourly || every) {
       lastHourlyHour = nowKey;      // once only, also if a pattern is already running
       if (!patternMode) {
         Serial.printf("%02d:%02d  %s pattern\n", t.tm_hour, t.tm_min,
-                      midnight ? "midnight" : hourlyEveryMinute ? "every-minute (test)" : "hourly");
-        startPattern(midnight ? MIDNIGHT_SECONDS : hourlySeconds);
+                      midnight ? "midnight" : every ? "repeating" : hourlyEveryMinute ? "every-minute (test)" : "hourly");
+        startPattern(midnight ? MIDNIGHT_SECONDS : every ? everySeconds : hourlySeconds, every ? everyPattern : -1);
       }
     }
   }
@@ -1049,9 +1117,11 @@ void handleLine(String line) {
     patternEndMs = 0;
     hourlyPattern = false;
     hourlyEveryMinute = false;
+    if (everyMinutes) setEvery(everyPattern, 0, everySeconds);
     for (int b = 1; b <= 4; b++) { sentDigit[b] = -1; lastTry[b] = 0; }   // a digit stops each board's pattern
-    Serial.println("Time only: pattern stopped, hourly pattern off, sending every board its digit");
+    Serial.println("Time only: pattern stopped, hourly and repeating patterns off, sending every board its digit");
   }
+  else if (cmd == 'p' && arg.length() && !isDigit(arg.charAt(0))) namedPattern(arg);
   else if (cmd == 'p') {
     int sp = arg.indexOf(' ');
     int wait = sp > 0 ? arg.substring(sp + 1).toInt() : 0;
@@ -1091,7 +1161,7 @@ void handleLine(String line) {
     }
     printBoards();
   }
-  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], pat [name], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100/test], grat [on/off], x, @<board>[.2]");
+  else Serial.println("Commands: t, d [board] <0-9>, c [board] <letter>, s, b [board], a, q [us] [us] [us], p [s] [delay s], p <name> [s], p <name> <every min> <s>, p off, pat [name], h [s], h m [s], word <text> [s], say <words> [/s] [+pattern s], reveal <words> [/s] [+pattern s], led [0-100], disp [0-100/test], grat [on/off], x, @<board>[.2]");
 }
 
 // ================= SETUP / LOOP =================
@@ -1099,8 +1169,14 @@ void setup() {
   Serial.begin(115200);
   prefs.begin("clock");
   ledPercent = constrain(prefs.getInt("led", LED_DEFAULT), 0, 100);
+  everyMinutes = constrain(prefs.getInt("everyMin", 0), 0, 720);
+  everySeconds = max(1, (int)prefs.getInt("everySec", 20));
   String chosen = prefs.getString("pat", "");
-  for (int i = 0; i < PATTERN_COUNT; i++) if (chosen == PATTERNS[i].name) patternChosen = i;
+  String repeating = prefs.getString("everyPat", "");
+  for (int i = 0; i < PATTERN_COUNT; i++) {
+    if (chosen == PATTERNS[i].name) patternChosen = i;
+    if (repeating == PATTERNS[i].name) everyPattern = i;
+  }
   ledcAttach(LED_PIN, 5000, 12);
   holdDateDisplay();
   startDisplay(constrain(prefs.getInt("disp", 100), 0, 100), prefs.getBool("grat", true));
