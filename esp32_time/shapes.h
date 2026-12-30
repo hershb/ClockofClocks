@@ -344,14 +344,15 @@ struct Pattern {
 };
 #define STAGES(list) list, sizeof(list) / sizeof(list[0])
 
-// boxes: the original pattern. Six 2 x 2 boxes, then every clock's hands scissor open and shut.
+// boxes: six 2 x 2 boxes drawn with the hands, then every clock's hands scissor open and shut.
+// (Until 2026-12-30 it started one turn earlier, with all the hands pointing into the boxes.)
 const float BOXES[HANDS] = {
-  135,135,      225,225,      135,135,      225,225,
-  45,45,        315,315,      45,45,        315,315,
-  135,135,      225,225,      135,135,      225,225,
-  45,45,        315,315,      45,45,        315,315,
-  135,135,      225,225,      135,135,      225,225,
-  45,45,        315,315,      45,45,        315,315,
+  180,90,      270,180,      180,90,      270,180,
+   90,0,         0,270,       90,0,         0,270,
+  180,90,      270,180,      180,90,      270,180,
+   90,0,         0,270,       90,0,         0,270,
+  180,90,      270,180,      180,90,      270,180,
+   90,0,         0,270,       90,0,         0,270,
 };
 const float SCISSOR[HANDS] = { EVERY_CLOCK(45, -45) };
 const PatternStage BOXES_STAGES[] = {

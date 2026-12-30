@@ -1,0 +1,1133 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clock of Clocks simulator</title>
+<!-- Design characters and patterns for the Clock of Clocks. Open this file in Chrome or Edge, press
+     "Open shapes.h" and choose esp32_time/shapes.h. Nothing is sent anywhere: it all runs in this page.
+     Edits are kept in this browser until you save them to shapes.h; then upload esp32_time as usual. -->
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #14161a; color: #e8e8e8; font: 14px/1.4 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid #2b3038; }
+  h1 { font-size: 18px; margin: 0 12px 0 0; color: #ffb000; }
+  h2 { font-size: 13px; margin: 0 0 8px; color: #ffb000; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 370px; gap: 14px; padding: 14px; align-items: start; }
+  @media (max-width: 950px) { main { grid-template-columns: minmax(0, 1fr); } }
+  canvas#view { display: block; width: 100%; background: #0b0c0e; border-radius: 8px; touch-action: none; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  .card { background: #1c2026; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  button, select, input { font: inherit; color: #fff; background: #333a45; border: 1px solid #444c59; border-radius: 6px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:hover { background: #3f4856; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.main { background: #2f6fd0; border-color: #2f6fd0; }
+  button.on { background: #b06f00; border-color: #ffb000; }
+  :focus-visible { outline: 2px solid #ffb000; outline-offset: 1px; }
+  input { background: #14161a; min-width: 0; }
+  input[type=number] { width: 72px; }
+  input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  .muted { color: #a0a8b4; }
+  #palette { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+  #palette button { padding: 2px; line-height: 0; }
+  #palette svg { width: 100%; height: auto; }
+  #stages { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  #stages button { text-align: left; }
+  #notes { margin: 0; padding-left: 18px; }
+  #notes .bad { color: #ff7a7a; } #notes .warn { color: #ffc864; } #notes .ok { color: #6fdc8c; }
+  #status { margin-left: auto; }
+  #code { width: 100%; height: 150px; font: 12px ui-monospace, Consolas, monospace; background: #000; color: #cde; border: 1px solid #444c59; border-radius: 6px; padding: 8px; white-space: pre; }
+</style></head><body>
+<header>
+  <h1>Clock of Clocks simulator</h1>
+  <button data-tab="char">Characters</button><button data-tab="pattern">Patterns</button><button data-tab="say">Words</button>
+  <button id="open">Open shapes.h</button>
+  <span id="status" class="muted" role="status"></span>
+</header>
+<main>
+  <section>
+    <canvas id="view"></canvas>
+    <div class="bar">
+      <button id="play" class="main">Play</button><button id="playClock">Play as on the clock</button>
+      <button id="stop">Stop</button>
+      <label>Speed <select id="rate"><option value="0.5">half</option><option value="1" selected>real</option><option value="2">2x</option><option value="4">4x</option></select></label>
+      <label><input type="checkbox" id="colours" checked>Colour the hands</label>
+      <span id="now" class="muted"></span>
+    </div>
+    <p class="muted" id="help"></p>
+    <div class="card">
+      <h2>Clock's speeds (what q shows)</h2>
+      <div class="bar" style="margin:0">
+        <label>Pattern <input type="number" id="qPattern" min="40" max="2000"></label>
+        <label>Digits <input type="number" id="qDigits" min="40" max="2000"></label>
+        <span class="muted">us per half-step, bigger = slower</span>
+      </div>
+    </div>
+  </section>
+  <aside>
+    <div class="card" id="charCard">
+      <h2>Character</h2>
+      <div class="bar" style="margin-top:0">
+        <select id="charList" aria-label="Character"></select>
+        <input id="newChar" maxlength="1" size="2" placeholder="!" aria-label="New character"><button id="addChar">Add new</button>
+      </div>
+      <button id="charFrom">Start from another...</button>
+    </div>
+    <div class="card" id="patCard">
+      <h2>Pattern</h2>
+      <div class="bar" style="margin-top:0">
+        <select id="patList" aria-label="Pattern"></select><button id="newPat">New</button><button id="dupPat">Copy</button>
+      </div>
+      <div class="bar"><label>Name <input id="patName" size="12" maxlength="16"></label></div>
+      <label style="display:flex">Note <input id="patWhat" maxlength="90" style="flex:1"></label>
+      <h2 style="margin-top:12px">Steps</h2>
+      <div id="stages"></div>
+      <div class="bar" style="margin:0">
+        <button id="addStage">Add stage</button><button id="dupStage">Copy</button><button id="upStage">Up</button><button id="downStage">Down</button><button id="delStage">Delete</button>
+      </div>
+      <div class="bar" id="stageOpts">
+        <label>Times <input type="number" id="times" min="1" max="255"></label>
+        <label>Speed <input type="number" id="stageUs" min="0" max="2000"></label><span class="muted">0 = q</span>
+      </div>
+      <label><input type="checkbox" id="link">Same on all four boards</label>
+    </div>
+    <div class="card" id="sayCard">
+      <h2>Words</h2>
+      <div class="bar" style="margin-top:0"><input id="sayText" value="I LOVE YOU" style="flex:1" aria-label="Words"></div>
+      <div class="bar"><label>Seconds each <input type="number" id="saySec" value="2" min="1" max="60"></label></div>
+      <div class="bar" style="margin-bottom:0"><label>Then <select id="sayPat"></select></label><label>for <input type="number" id="sayPatSec" value="10" min="1" max="600"> s</label></div>
+    </div>
+    <div class="card" id="editCard">
+      <h2 id="editTitle">Hands</h2>
+      <div class="bar" style="margin-top:0">
+        <label>Top <input type="number" id="top" step="1.5"></label><label>Bottom <input type="number" id="bottom" step="1.5"></label>
+        <button id="apply">Set</button>
+      </div>
+      <div id="shapeTools">
+        <div id="palette"></div>
+        <div class="bar">
+          <label>Snap <select id="snap"><option>45</option><option>22.5</option><option>15</option><option>7.5</option><option>1.5</option></select></label>
+          <button id="rotL">Turn left</button><button id="rotR">Turn right</button><button id="swap">Swap hands</button>
+        </div>
+      </div>
+      <div class="bar"><button id="copy">Copy</button><button id="paste">Paste</button><button id="all">Select all</button><button id="undo">Undo</button><button id="redo">Redo</button></div>
+      <details id="fillBox"><summary>Fill in steps across the clock (for waves)</summary>
+        <div class="bar"><label>Add per column <input type="number" id="perCol" value="22.5" step="1.5"></label><label>per row <input type="number" id="perRow" value="0" step="1.5"></label>
+        <button id="fill">Fill</button></div><span class="muted">Starts with Top and Bottom above, at the top left clock of the selection.</span>
+      </details>
+    </div>
+    <div class="card" id="saveCard">
+      <h2>Check and save</h2>
+      <ul id="notes"></ul>
+      <div class="bar"><button id="save" class="main">Save to shapes.h</button><button id="discard">Discard changes</button></div>
+      <details><summary>Show the code</summary><textarea id="code" readonly spellcheck="false" aria-label="Code for shapes.h"></textarea><button id="copyCode">Copy the code</button></details>
+    </div>
+  </aside>
+</main>
+<script type="text/plain" id="builtIn">// Shapes and patterns of the Clock of Clocks. Everything here can be changed with an upload
+// to the ESP32 only - the Megas just move the hands where this file says (2026-12-25; needs
+// the 2026-12-25 sketches on the Megas).
+//
+// Angles: 0 = up, 90 = right, 180 = down, 270 = left, in steps of 1.5 deg (others are rounded).
+// A shape is one board, laid out as you see it from the front: 4 clocks wide, 6 high, and for
+// every clock "top hand, bottom hand". 225,225 = a clock that isn't used.
+#pragma once
+#include <Arduino.h>
+
+const int HANDS = 48;               // per board: 6 rows of 4 clocks, 2 hands each
+
+// ================= DIGITS AND LETTERS =================
+// Change any of these, or add a character of your own (e.g. '!'): word, say and reveal can
+// then use it. Not possible: space, / and +. A letter must be a capital.
+// letters/letters.py designs the letters and writes them in this format (letters_esp32.txt).
+struct Char { char c; int16_t angle[HANDS]; };
+const Char CHARS[] = {
+  { '0', {
+     90,180,  270, 90,   90,270,  270,180,
+    180,  0,   90,180,  270,180,  180,  0,
+      0,180,  180,  0,  180,  0,    0,180,
+    180,  0,    0,180,    0,180,  180,  0,
+      0,180,   90,  0,  270,  0,    0,180,
+     90,  0,  270, 90,   90,270,  270,  0,
+  } },
+  { '1', {
+    225,225,  180, 90,   90,270,  270,180,
+    225,225,    0, 90,  180,270,  180,  0,
+    225,225,  225,225,    0,180,    0,180,
+    225,225,  225,225,  180,  0,  180,  0,
+    225,225,  225,225,    0,180,    0,180,
+    225,225,  225,225,   90,  0,  270,  0,
+  } },
+  { '2', {
+     90,180,  270, 90,   90,270,  270,180,
+     90,  0,  270, 90,  180,270,  180,  0,
+     90,180,  270, 90,    0,270,    0,180,
+    180,  0,  180, 90,   90,270,  270,  0,
+      0,180,    0, 90,   90,270,  270,180,
+     90,  0,  270, 90,   90,270,  270,  0,
+  } },
+  { '3', {
+     90,180,  270, 90,   90,270,  270,180,
+     90,  0,  270, 90,  180,270,  180,  0,
+     90,180,  270, 90,    0,270,    0,180,
+     90,  0,  270, 90,  180,270,  180,  0,
+     90,180,  270, 90,    0,270,    0,180,
+     90,  0,  270, 90,   90,270,  270,  0,
+  } },
+  { '4', {
+     90,180,  270,180,   90,180,  270,180,
+    180,  0,  180,  0,  180,  0,  180,  0,
+      0,180,    0, 90,    0,270,    0,180,
+     90,  0,  270, 90,  180,270,  180,  0,
+    225,225,  225,225,    0,180,    0,180,
+    225,225,  225,225,   90,  0,  270,  0,
+  } },
+  { '5', {
+     90,180,  270, 90,   90,270,  270,180,
+    180,  0,  180, 90,   90,270,  270,  0,
+      0,180,    0, 90,   90,270,  270,180,
+     90,  0,  270, 90,  180,270,  180,  0,
+     90,180,  270, 90,    0,270,    0,180,
+     90,  0,  270, 90,   90,270,  270,  0,
+  } },
+  { '6', {
+     90,180,  270, 90,   90,270,  270,180,
+    180,  0,  180, 90,   90,270,  270,  0,
+      0,180,    0, 90,   90,270,  270,180,
+    180,  0,   90,180,  270,180,  180,  0,
+      0,180,   90,  0,  270,  0,    0,180,
+     90,  0,  270, 90,   90,270,  270,  0,
+  } },
+  { '7', {
+     90,180,  270, 90,   90,270,  270,180,
+     90,  0,  270, 90,  180,270,  180,  0,
+    225,225,  225,225,    0,180,    0,180,
+    225,225,  225,225,  180,  0,  180,  0,
+    225,225,  225,225,    0,180,    0,180,
+    225,225,  225,225,   90,  0,  270,  0,
+  } },
+  { '8', {
+     90,180,  270, 90,   90,270,  270,180,
+    180,  0,   90,180,  270,180,  180,  0,
+      0,135,   90,  0,  270,  0,    0,225,
+    180, 45,   90,180,  270,180,  180,315,
+      0,180,   90,  0,  270,  0,    0,180,
+     90,  0,  270, 90,   90,270,  270,  0,
+  } },
+  { '9', {
+     90,180,  270, 90,   90,270,  270,180,
+    180,  0,   90,180,  270,180,  180,  0,
+      0,180,   90,  0,  270,  0,    0,180,
+     90,  0,  270, 90,  180,270,  180,  0,
+     90,180,  270, 90,    0,270,    0,180,
+     90,  0,  270, 90,   90,270,  270,  0,
+  } },
+  { 'A', {
+    315,315,  225, 90,  270,135,   45, 45,
+    180, 45,  180, 90,  270,180,  315,180,
+    180,  0,   90,  0,    0,270,    0,180,
+    180,  0,   90,180,  180,270,    0,180,
+    180,  0,    0,180,  180,  0,    0,180,
+     90,  0,    0,270,   90,  0,    0,270,
+  } },
+  { 'B', {
+    180, 90,  270, 90,  270,135,   45, 45,
+    180,  0,  180, 90,  270,180,  315,180,
+    180,  0,   90,  0,    0,270,    0,225,
+    180,  0,  180, 90,  270,180,  315,180,
+    180,  0,   90,  0,    0,270,    0,225,
+     90,  0,   90,270,   45,270,  135,135,
+  } },
+  { 'C', {
+    315,315,  225, 90,  270, 90,  270,180,
+    180, 45,   90,180,   90,270,    0,270,
+    180,  0,    0,180,  225,225,  225,225,
+    180,  0,    0,180,  225,225,  225,225,
+    135,  0,    0, 90,  270, 90,  270,180,
+    225,225,   90,315,   90,270,    0,270,
+  } },
+  { 'D', {
+    180, 90,  270, 90,  270,135,   45, 45,
+    180,  0,  180, 90,  270,180,  315,180,
+    180,  0,  180,  0,    0,180,    0,180,
+    180,  0,  180,  0,    0,180,    0,180,
+    180,  0,   90,  0,    0,270,    0,225,
+     90,  0,   90,270,   45,270,  135,135,
+  } },
+  { 'E', {
+    180, 90,  270, 90,  270, 90,  270,180,
+    180,  0,   90,180,   90,270,    0,270,
+    180,  0,    0, 90,  270,180,  225,225,
+    180,  0,   90,180,    0,270,  225,225,
+    180,  0,    0, 90,  270, 90,  270,180,
+     90,  0,   90,270,   90,270,    0,270,
+  } },
+  { 'F', {
+    180, 90,  270, 90,  270, 90,  270,180,
+    180,  0,   90,180,   90,270,    0,270,
+    180,  0,    0, 90,  270,180,  225,225,
+    180,  0,   90,180,    0,270,  225,225,
+    180,  0,    0,180,  225,225,  225,225,
+     90,  0,    0,270,  225,225,  225,225,
+  } },
+  { 'G', {
+    315,315,  225, 90,  270, 90,  270,180,
+    180, 45,   90,180,   90,270,    0,270,
+    180,  0,    0,180,  225,225,  225,225,
+    180,  0,    0,180,  180, 90,  270,180,
+    135,  0,    0, 90,  270,  0,    0,180,
+    225,225,   90,315,   90,270,    0,270,
+  } },
+  { 'H', {
+    180, 90,  270,180,  180, 90,  270,180,
+    180,  0,    0,180,  180,  0,    0,180,
+    180,  0,    0, 90,  270,  0,    0,180,
+    180,  0,   90,180,  180,270,    0,180,
+    180,  0,    0,180,  180,  0,    0,180,
+     90,  0,    0,270,   90,  0,    0,270,
+  } },
+  { 'I', {
+    180, 90,  270, 90,  270, 90,  270,180,
+     90,  0,  180,270,   90,180,    0,270,
+    225,225,  180,  0,    0,180,  225,225,
+    225,225,  180,  0,    0,180,  225,225,
+    180, 90,  270,  0,    0, 90,  270,180,
+     90,  0,   90,270,   90,270,    0,270,
+  } },
+  { 'J', {
+    225,225,  225,225,  180, 90,  270,180,
+    225,225,  225,225,  180,  0,    0,180,
+    225,225,  225,225,  180,  0,    0,180,
+    180, 90,  270,180,  180,  0,    0,180,
+    135,  0,    0, 90,  270,  0,    0,225,
+    225,225,   90,315,   45,270,  135,135,
+  } },
+  { 'K', {
+    180, 90,  270,180,  180, 90,  270,180,
+    180,  0,    0,180,  225,  0,    0,225,
+    180,  0,    0, 45,   45,180,   45, 45,
+    180,  0,  135,180,    0,135,   45, 45,
+    180,  0,    0,180,  180,315,  315,180,
+     90,  0,    0,270,   90,  0,    0,270,
+  } },
+  { 'L', {
+    180, 90,  270,180,  225,225,  225,225,
+    180,  0,    0,180,  225,225,  225,225,
+    180,  0,    0,180,  225,225,  225,225,
+    180,  0,    0,180,  225,225,  225,225,
+    180,  0,    0, 90,  270, 90,  270,180,
+     90,  0,   90,270,   90,270,    0,270,
+  } },
+  { 'M', {
+    135,180,  225,225,  225,225,  225,180,
+      0,180,  315,135,   45,225,    0,180,
+      0,180,  180,135,  180,225,    0,180,
+      0,180,  180,  0,  180,  0,    0,180,
+      0,180,  180,  0,  180,  0,    0,180,
+      0, 90,  270,  0,   90,  0,    0,270,
+  } },
+  { 'N', {
+    180, 90,  270,180,  180, 90,  270,180,
+    180,  0,    0,135,  180,  0,    0,180,
+    180,  0,  225,225,  315,  0,    0,180,
+    180,  0,  135,180,  225,225,    0,180,
+    180,  0,    0,180,  180,315,    0,180,
+     90,  0,    0,270,   90,  0,    0,270,
+  } },
+  { 'O', {
+    225,225,  225, 90,  270,135,  225,225,
+    180, 45,  180, 90,  270,180,  315,180,
+    180,  0,  180,  0,    0,180,    0,180,
+    180,  0,  180,  0,    0,180,    0,180,
+    135,  0,   90,  0,    0,270,    0,225,
+    225,225,   90,315,   45,270,  225,225,
+  } },
+  { 'P', {
+    180, 90,  270, 90,  270,135,  225,225,
+    180,  0,  180, 90,  270,180,  315,180,
+    180,  0,   90,  0,    0,270,    0,225,
+    180,  0,   90,180,   45,270,  225,225,
+    180,  0,    0,180,  225,225,  225,225,
+     90,  0,    0,270,  225,225,  225,225,
+  } },
+  { 'Q', {
+    225,225,  225, 90,  270,135,  225,225,
+    180, 45,  180, 90,  270,180,  315,180,
+    180,  0,  180,  0,    0,180,    0,180,
+    180,  0,  180,  0,    0,225,    0,180,
+    135,  0,   45,  0,  315,135,    0,225,
+    225,225,   90,315,   45,270,  315,315,
+  } },
+  { 'R', {
+    180, 90,  270, 90,  270,135,  225,225,
+    180,  0,  180, 90,  270,180,  315,180,
+    180,  0,   90,  0,    0,270,    0,225,
+    180,  0,  135,180,   45,135,  225,225,
+    180,  0,    0,180,  180,315,  315,180,
+     90,  0,    0,270,   90,  0,    0,270,
+  } },
+  { 'S', {
+    225,225,   90,225,   90,270,  180,270,
+     45,180,  180, 90,  270, 90,  270,  0,
+      0,135,   90,  0,  135,270,  225,225,
+    225,225,  315, 90,  270,180,  180,315,
+     90,180,   90,270,    0,270,  225,  0,
+      0, 90,  270, 90,  270, 45,  225,225,
+  } },
+  { 'T', {
+    180, 90,  270, 90,  270, 90,  270,180,
+     90,  0,  180,270,   90,180,    0,270,
+    225,225,  180,  0,    0,180,  225,225,
+    225,225,  180,  0,    0,180,  225,225,
+    225,225,  180,  0,    0,180,  225,225,
+    225,225,   90,  0,    0,270,  225,225,
+  } },
+  { 'U', {
+    180, 90,  270,180,  180, 90,  270,180,
+    180,  0,    0,180,  180,  0,    0,180,
+    180,  0,    0,180,  180,  0,    0,180,
+    180,  0,    0,180,  180,  0,    0,180,
+    180,  0,    0, 90,  270,  0,    0,180,
+     90,  0,   90,270,   90,270,    0,270,
+  } },
+  { 'V', {
+    180, 90,  270,180,   90,180,  180,270,
+    180,  0,    0,180,    0,180,  180,  0,
+    180,  0,    0,180,    0,180,  180,  0,
+    180,  0,    0,180,    0,180,  180,  0,
+    135,  0,    0,135,    0,225,  225,  0,
+    225,225,  315,135,   45,225,  225,225,
+  } },
+  { 'W', {
+    180, 90,  270,180,   90,180,  180,270,
+    180,  0,    0,180,    0,180,  180,  0,
+    180,  0,    0,180,    0,180,  180,  0,
+    180,  0,    0, 45,    0,315,  180,  0,
+    180,  0,  225, 45,  135,315,  180,  0,
+     45,  0,  225,225,  225,225,  315,  0,
+  } },
+  { 'X', {
+     90,180,  180,270,  180, 90,  270,180,
+      0,135,    0,135,    0,225,    0,225,
+    225,225,  315,180,   45,180,  225,225,
+    225,225,    0,225,    0,135,  225,225,
+     45,180,  180, 45,  180,315,  315,180,
+      0, 90,  270,  0,   90,  0,    0,270,
+  } },
+  { 'Y', {
+     90,180,  180,270,   90,180,  180,270,
+      0,180,  180,  0,    0,180,  180,  0,
+      0,135,    0,135,    0,225,  225,  0,
+    225,225,  315,180,  180, 45,  225,225,
+    225,225,    0,180,  180,  0,  225,225,
+    225,225,    0, 90,  270,  0,  225,225,
+  } },
+  { 'Z', {
+    180, 90,  270, 90,  270, 90,  270,180,
+     90,  0,   90,270,  225,270,    0,225,
+    225,225,  225, 45,   45,225,  225,225,
+    180, 45,   45,180,  225,225,  225,225,
+    180,  0,    0, 90,  270, 90,  270,180,
+     90,  0,   90,270,   90,270,    0,270,
+  } },
+  { '_', {
+    225,225,  225,225,  225,225,  225,225,
+    225,225,  225,225,  225,225,  225,225,
+    225,225,  225,225,  225,225,  225,225,
+    225,225,  225,225,  225,225,  225,225,
+    225,225,  225,225,  225,225,  225,225,
+    225,225,  225,225,  225,225,  225,225,
+  } },
+};
+const int CHAR_COUNT = sizeof(CHARS) / sizeof(CHARS[0]);
+
+// ================= PATTERNS =================
+// A pattern = a start shape (the hands go there first), then stages. A stage turns every hand
+// by its own angle, "times" times. All stages run one after the other without a pause, and
+// then again from the first, until the pattern's time is up.
+//   - Turn: + = clockwise, - = counter-clockwise, 0 = stays still, up to 190 deg.
+//   - All the hands take equally long over a turn: 45 and 22.5 = one at half the speed.
+//   - Speed: us per half-step of the fastest hand, bigger = slower; 0 = the speed set with q.
+//     The motors grind around 90 - the slower hands of a stage must stay clear of it too.
+//   - Keep a turn to about 45 deg: the pattern can only stop at the end of one.
+//   - At most 16 stages, each up to 255 times.
+// Shortcuts to fill in the numbers:
+#define SIX_ROWS(...) __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__   // the same row (4 clocks) 6 times
+#define EVERY_CLOCK(top, bottom) SIX_ROWS(top, bottom, top, bottom, top, bottom, top, bottom)       // every clock the same
+#define ALL_BOARDS(shape) { shape, shape, shape, shape }                                            // every board the same
+
+struct PatternStage {
+  int times;
+  int speedUs;
+  const float *turn[4];             // board 1-4, left to right
+};
+struct Pattern {
+  const char *name;                 // for pat (small letters, no spaces)
+  const char *what;
+  const float *start[4];            // board 1-4, left to right
+  const PatternStage *stages;
+  int stageCount;
+};
+#define STAGES(list) list, sizeof(list) / sizeof(list[0])
+
+// boxes: six 2 x 2 boxes drawn with the hands, then every clock's hands scissor open and shut.
+// (Until 2026-12-30 it started one turn earlier, with all the hands pointing into the boxes.)
+const float BOXES[HANDS] = {
+  180,90,      270,180,      180,90,      270,180,
+   90,0,         0,270,       90,0,         0,270,
+  180,90,      270,180,      180,90,      270,180,
+   90,0,         0,270,       90,0,         0,270,
+  180,90,      270,180,      180,90,      270,180,
+   90,0,         0,270,       90,0,         0,270,
+};
+const float SCISSOR[HANDS] = { EVERY_CLOCK(45, -45) };
+const PatternStage BOXES_STAGES[] = {
+  { 1, 0, ALL_BOARDS(SCISSOR) },
+};
+
+// wave: each clock is a straight line, turned 22.5 deg more than its left-hand neighbour across
+// all four boards, and they all turn clockwise.
+const float WAVE_1[HANDS] = { SIX_ROWS(0,180, 22.5,202.5, 45,225, 67.5,247.5) };
+const float WAVE_2[HANDS] = { SIX_ROWS(90,270, 112.5,292.5, 135,315, 157.5,337.5) };
+const float WAVE_3[HANDS] = { SIX_ROWS(180,0, 202.5,22.5, 225,45, 247.5,67.5) };
+const float WAVE_4[HANDS] = { SIX_ROWS(270,90, 292.5,112.5, 315,135, 337.5,157.5) };
+const float ALL_CW[HANDS] = { EVERY_CLOCK(45, 45) };
+const PatternStage WAVE_STAGES[] = {
+  { 1, 0, ALL_BOARDS(ALL_CW) },
+};
+
+// twospeed: from all up, the top hands turn twice as fast as the bottom hands. After two turns
+// of the top hands everything runs back the other way.
+const float ALL_UP[HANDS] = { EVERY_CLOCK(0, 0) };
+const float TWO_ONE_CW[HANDS] = { EVERY_CLOCK(45, 22.5) };
+const float TWO_ONE_CCW[HANDS] = { EVERY_CLOCK(-45, -22.5) };
+const PatternStage TWOSPEED_STAGES[] = {
+  { 16, 0, ALL_BOARDS(TWO_ONE_CW) },
+  { 16, 0, ALL_BOARDS(TWO_ONE_CCW) },
+};
+
+// The list pat shows. The first one is used until you choose another.
+const Pattern PATTERNS[] = {
+  { "boxes",    "six boxes, hands scissor open and shut", ALL_BOARDS(BOXES), STAGES(BOXES_STAGES) },
+  { "wave",     "straight lines turning, a wave across all four boards", { WAVE_1, WAVE_2, WAVE_3, WAVE_4 }, STAGES(WAVE_STAGES) },
+  { "twospeed", "top hands twice as fast as the bottom hands, there and back", ALL_BOARDS(ALL_UP), STAGES(TWOSPEED_STAGES) },
+};
+const int PATTERN_COUNT = sizeof(PATTERNS) / sizeof(PATTERNS[0]);
+</script>
+<script id="logic">
+// ================= shapes.h: READING AND WRITING =================
+const HANDS = 48;
+const q15 = a => Math.round(a / 1.5) * 1.5;                 // the clock works in steps of 1.5 deg
+const norm = a => ((q15(a) % 360) + 360) % 360;
+const same = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+const noComments = t => t.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/("(?:[^"\\]|\\.)*")|\/\/.*/g, (m, s) => s || '');
+
+// "SIX_ROWS(0,180, ...)" or plain numbers -> list of numbers
+function numberList(text) {
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    const m = /^(EVERY_CLOCK|SIX_ROWS)\s*\(/.exec(text.slice(i));
+    if (m) {
+      let depth = 1, j = i + m[0].length;
+      while (j < text.length && depth) { if (text[j] === '(') depth++; if (text[j] === ')') depth--; j++; }
+      const inner = numberList(text.slice(i + m[0].length, j - 1));
+      for (let k = 0; k < (m[1] === 'SIX_ROWS' ? 6 : 24); k++) out.push(...inner);
+      i = j;
+      continue;
+    }
+    const n = /^[-+]?(\d+\.?\d*|\.\d+)f?/.exec(text.slice(i));
+    if (n) { out.push(parseFloat(n[0])); i += n[0].length; continue; }
+    if (!/[\s,]/.test(text[i])) throw new Error('can\'t read "' + text.slice(i, i + 20).trim() + '"');
+    i++;
+  }
+  return out;
+}
+
+function parseShapes(source) {
+  const text = noComments(source), chars = {}, patterns = [], problems = [], arrays = {}, stageLists = {};
+  const from = text.indexOf('const Char CHARS[]');
+  if (from < 0 || !/const Pattern PATTERNS\[\]/.test(text)) throw new Error('this isn\'t the clock\'s shapes.h');
+  const charText = text.slice(from, text.indexOf('\n};', from));
+  for (const m of charText.matchAll(/\{\s*'(\\?.)'\s*,\s*\{([^}]*)\}\s*\}/g)) {
+    const c = m[1].slice(-1);
+    try {
+      const a = numberList(m[2]);
+      if (a.length !== HANDS) throw new Error('it has ' + a.length + ' angles, not 48');
+      chars[c] = a.map(norm);
+    } catch (e) { problems.push('Character ' + c + ': ' + e.message); }
+  }
+  for (const m of text.matchAll(/const float (\w+)\s*\[HANDS\]\s*=\s*\{([^;]*)\}\s*;/g)) {
+    try {
+      const a = numberList(m[2]);
+      if (a.length !== HANDS) throw new Error('it has ' + a.length + ' numbers, not 48');
+      arrays[m[1]] = a;
+    } catch (e) { problems.push(m[1] + ': ' + e.message); }
+  }
+  const boards = t => {
+    const all = /^ALL_BOARDS\(\s*(\w+)\s*\)$/.exec(t.trim());
+    const names = all ? Array(4).fill(all[1]) : t.replace(/[{}\s]/g, '').split(',').filter(Boolean);
+    if (names.length !== 4) throw new Error('needs 4 boards');
+    return names.map(n => { if (!arrays[n]) throw new Error('can\'t find ' + n); return arrays[n].slice(); });
+  };
+  for (const m of text.matchAll(/const PatternStage (\w+)\[\]\s*=\s*\{([\s\S]*?)\};/g)) stageLists[m[1]] = m[2];
+  const list = text.slice(text.indexOf('const Pattern PATTERNS[]'));
+  for (const m of list.matchAll(/\{\s*"([^"]*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*(ALL_BOARDS\([^)]*\)|\{[^}]*\})\s*,\s*STAGES\(\s*(\w+)\s*\)\s*\}/g)) {
+    try {
+      if (stageLists[m[4]] === undefined) throw new Error('can\'t find ' + m[4]);
+      const stages = [...stageLists[m[4]].matchAll(/\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(ALL_BOARDS\([^)]*\)|\{[^}]*\})\s*,?\s*\}/g)]
+        .map(s => ({ times: +s[1], us: +s[2], turn: boards(s[3]).map(b => b.map(q15)) }));
+      if (!stages.length) throw new Error('no stages found');
+      patterns.push({ name: m[1], what: m[2].replace(/\\(.)/g, '$1'), start: boards(m[3]).map(b => b.map(norm)), stages });
+    } catch (e) { problems.push('Pattern ' + m[1] + ': ' + e.message); }
+  }
+  return { chars, patterns, problems };
+}
+
+const cChar = c => (c === '\'' || c === '\\' ? '\\' : '') + c;
+function charCode(c, a) {
+  a = a.map(v => Math.round(v));    // characters hold whole degrees; the ESP32 rounds them to the same 1.5 deg step
+  let s = '  { \'' + cChar(c) + '\', {\n';
+  for (let r = 0; r < 6; r++) {
+    const cells = [];
+    for (let k = 0; k < 4; k++) cells.push(String(a[r * 8 + k * 2]).padStart(3) + ',' + String(a[r * 8 + k * 2 + 1]).padStart(3) + ',');
+    s += '    ' + cells.join('  ') + '\n';
+  }
+  return s + '  } },';
+}
+
+function boardCode(a) {
+  if (a.every((v, i) => v === a[i % 2])) return '{ EVERY_CLOCK(' + a[0] + ', ' + a[1] + ') }';
+  const row = r => [0, 1, 2, 3].map(k => a[r * 8 + k * 2] + ',' + a[r * 8 + k * 2 + 1]).join(', ');
+  if (a.every((v, i) => v === a[i % 8])) return '{ SIX_ROWS(' + row(0) + ') }';
+  return '{\n' + [0, 1, 2, 3, 4, 5].map(r => '  ' + row(r) + ',\n').join('') + '}';
+}
+
+// The pattern's own numbers, and its line in the list PATTERNS
+function patternCode(p) {
+  const id = 'SIM_' + p.name.toUpperCase(), known = [];
+  let out = '';
+  const array = a => {
+    let k = known.findIndex(x => same(x, a));
+    if (k < 0) { k = known.push(a) - 1; out += 'const float ' + id + '_' + (k + 1) + '[HANDS] = ' + boardCode(a) + ';\n'; }
+    return id + '_' + (k + 1);
+  };
+  const boards = b => { const n = b.map(array); return n.every(x => x === n[0]) ? 'ALL_BOARDS(' + n[0] + ')' : '{ ' + n.join(', ') + ' }'; };
+  const start = boards(p.start);
+  const stages = p.stages.map(s => '  { ' + s.times + ', ' + s.us + ', ' + boards(s.turn) + ' },\n').join('');
+  out += 'const PatternStage ' + id + '_STAGES[] = {\n' + stages + '};\n';
+  const what = p.what.replace(/[\\"]/g, '\\$&');
+  return { block: '// >>> simulator: ' + p.name + '\n' + out + '// <<< simulator: ' + p.name + '\n',
+           line: '  { "' + p.name + '", "' + what + '", ' + start + ', STAGES(' + id + '_STAGES) },' };
+}
+
+const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Both return the whole new text; everything else in the file stays exactly as it was
+function withNewlines(source, change) {
+  const crlf = source.includes('\r\n');
+  const t = change(source.replace(/\r\n/g, '\n'));
+  return crlf ? t.replace(/\n/g, '\r\n') : t;
+}
+function putChar(source, c, a) {
+  return withNewlines(source, t => {
+    const re = new RegExp('^[ \\t]*\\{\\s*\'' + escapeRe(cChar(c)) + '\'\\s*,\\s*\\{[^}]*\\}\\s*\\},?', 'm');
+    const code = charCode(c, a);
+    if (re.test(t)) return t.replace(re, () => code);
+    const from = t.indexOf('const Char CHARS[]'), end = t.indexOf('\n};', from);
+    if (from < 0 || end < 0) throw new Error('can\'t find the list CHARS');
+    return t.slice(0, end + 1) + code + '\n' + t.slice(end + 1);
+  });
+}
+function putPattern(source, p) {
+  return withNewlines(source, t => {
+    const { block, line } = patternCode(p), n = escapeRe(p.name);
+    const old = new RegExp('^// >>> simulator: ' + n + '\\n[\\s\\S]*?^// <<< simulator: ' + n + '\\n', 'm');
+    if (old.test(t)) t = t.replace(old, () => block);
+    else {
+      let at = t.indexOf('// The list pat shows');
+      if (at < 0) at = t.indexOf('const Pattern PATTERNS[]');
+      if (at < 0) throw new Error('can\'t find the list PATTERNS');
+      t = t.slice(0, at) + block + '\n' + t.slice(at);
+    }
+    const from = t.indexOf('const Pattern PATTERNS[]'), end = t.indexOf('\n};', from);
+    let list = t.slice(from, end + 1);
+    const entry = new RegExp('^[ \\t]*\\{\\s*"' + n + '"[^\\n]*STAGES\\(\\s*\\w+\\s*\\)\\s*\\},?', 'm');
+    list = entry.test(list) ? list.replace(entry, () => line) : list + line + '\n';
+    return t.slice(0, from) + list + t.slice(end + 1);
+  });
+}
+
+// ================= HOW THE CLOCK MOVES =================
+const turnSeconds = (deg, us) => Math.abs(deg) / 360 * 11520 * 2 * us / 1e6;     // 11,520 steps a turn
+const spanOf = s => Math.max(...s.turn.map(b => Math.max(...b.map(Math.abs))));
+const flat = b => [].concat(...b);
+
+function checkPattern(p, q, others) {
+  const notes = [], bad = t => notes.push(['bad', t]), warn = t => notes.push(['warn', t]), ok = t => notes.push(['ok', t]);
+  if (!/^[a-z][a-z0-9_]{0,15}$/.test(p.name)) bad('The name needs small letters, digits or _, starting with a letter (up to 16).');
+  if (p.name === 'off') bad('"off" can\'t be a name: p off switches the repeating pattern off.');
+  if (others.includes(p.name)) bad('There is already a pattern called ' + p.name + '.');
+  if (p.stages.length < 1 || p.stages.length > 16) bad('A pattern needs 1 to 16 stages.');
+  let seconds = 0;
+  const sum = Array(HANDS * 4).fill(0);
+  p.stages.forEach((s, i) => {
+    const span = spanOf(s), us = s.us || q, n = 'Stage ' + (i + 1) + ': ';
+    if (!(Number.isInteger(s.times) && s.times >= 1 && s.times <= 255)) bad(n + 'times must be 1 to 255.');
+    if (!Number.isInteger(s.us) || (s.us && (s.us < 40 || s.us > 2000))) bad(n + 'speed must be 0 or 40 to 2000.');
+    if (span < 1.5) bad(n + 'at least one hand has to turn.');
+    if (span > 190) bad(n + 'a turn can be 190 degrees at most.');
+    else if (span > 90) warn(n + 'the pattern can only stop at the end of a turn, so big turns make it stop late.');
+    const grind = [...new Set(flat(s.turn).map(Math.abs))].filter(t => t > 0 && us * span / t > 80 && us * span / t < 100);
+    if (grind.length) warn(n + 'hands turning ' + grind.join(' and ') + ' deg run at about ' + Math.round(us * span / grind[0]) + ' us, where the motors grind.');
+    seconds += turnSeconds(span, us) * s.times;
+    flat(s.turn).forEach((t, k) => sum[k] += t * s.times);
+  });
+  if (!notes.some(x => x[0] === 'bad')) {
+    let rounds = 1;
+    while (rounds < 240 && !sum.every(t => Math.abs(norm(t * rounds)) < 1e-6)) rounds++;
+    ok('One round takes ' + seconds.toFixed(1) + ' s. ' + (rounds === 1 ? 'It ends where it started.' : 'The hands are back at the start after ' + rounds + ' rounds.'));
+  }
+  return notes;
+}
+
+// A list of moves -> the hands' angles at any time. Moves: {shape}, {turn, us}, {hold}, {text}
+class Player {
+  constructor(angles, moves, digitUs) { this.a = angles.slice(); this.moves = moves; this.us = digitUs; this.t = 0; this.next(); }
+  next() {
+    this.seg = null;
+    for (;;) {
+      const r = this.moves.next();
+      if (r.done) return;
+      const m = r.value;
+      if (m.text !== undefined) { this.text = m.text; continue; }
+      const s = { from: this.a.slice(), t0: this.t };
+      if (m.shape) {                // every hand clockwise at the same speed, each stops when it arrives
+        s.by = m.shape.map((v, i) => norm(v - this.a[i]));
+        s.time = s.by.map(d => turnSeconds(d, this.us));
+        s.len = Math.max(m.atLeast || 0, Math.max(...s.time) + (m.after || 0));
+      } else if (m.turn) {          // all the hands take equally long
+        s.by = m.turn;
+        s.len = turnSeconds(Math.max(...m.turn.map(Math.abs)), m.us);
+        s.time = m.turn.map(() => s.len);
+      } else { s.by = this.a.map(() => 0); s.time = s.by; s.len = m.hold; }
+      this.seg = s;
+      if (s.len > 0) return;
+    }
+  }
+  advance(dt) {
+    this.t += dt;
+    while (this.seg && this.t >= this.seg.t0 + this.seg.len) {
+      const s = this.seg, end = s.t0 + s.len, now = this.t;
+      this.a = s.from.map((v, i) => norm(v + s.by[i]));
+      this.t = end;
+      this.next();
+      if (this.seg) this.t = Math.max(now, end);
+    }
+    if (!this.seg) return this.a;
+    const s = this.seg, e = this.t - s.t0;
+    return s.from.map((v, i) => v + s.by[i] * (s.time[i] > 0 ? Math.min(1, e / s.time[i]) : 1));
+  }
+}
+function* patternMoves(p, q, seconds) {
+  let left = seconds || Infinity;
+  while (left > 0) for (let i = 0; i < p.stages.length && left > 0; i++) {
+    const s = p.stages[i], turn = flat(s.turn), us = s.us || q;
+    for (let k = 0; k < s.times && left > 0; k++) {
+      yield { text: 'Stage ' + (i + 1) + ', ' + (k + 1) + ' of ' + s.times };
+      yield { turn, us };
+      left -= turnSeconds(spanOf(s), us);
+    }
+  }
+}
+</script>
+<script>
+// ================= THE PAGE =================
+const $ = id => document.getElementById(id), W = 16;
+const settings = Object.assign({ q: 180, d: 108 }, JSON.parse(localStorage.getItem('clockSpeeds') || '{}'));
+let fileText = $('builtIn').textContent, handle = null, opened = false;
+let base, chars = {}, patterns = [];                        // base = what is in the file
+let tab = 'pattern', charNow = 'A', patNow = 0, stageNow = -1;       // stage -1 = the start shape
+let selected = new Set(), undo = [], redo = [], clip = null, player = null, paused = false, lastFrame = 0;
+const clone = x => JSON.parse(JSON.stringify(x));
+const say = (t, bad) => { $('status').textContent = t; $('status').style.color = bad ? '#ff7a7a' : ''; };
+
+// ---------------- drafts: edits not yet in shapes.h ----------------
+const inFile = p => base.patterns.find(b => b.name === p.name);
+const plain = p => JSON.stringify([p.name, p.what, p.start, p.stages]);
+const charChanged = c => !base.chars[c] || !same(base.chars[c], chars[c]);
+const patChanged = p => { const b = inFile(p); return !b || plain(b) !== plain(p); };
+function keepDrafts() {
+  const d = { chars: {}, patterns: patterns.filter(patChanged) };
+  for (const c in chars) if (charChanged(c)) d.chars[c] = chars[c];
+  try { localStorage.setItem('clockDrafts', JSON.stringify(d)); } catch (e) { say('This browser can\'t keep unsaved edits', true); }
+}
+function load(text, drafts) {
+  base = parseShapes(text);
+  fileText = text;
+  const name = patterns[patNow] && patterns[patNow].name;
+  chars = clone(base.chars); patterns = clone(base.patterns);
+  Object.assign(chars, drafts.chars || {});
+  for (const p of drafts.patterns || []) { const i = patterns.findIndex(x => x.name === p.name); i < 0 ? patterns.push(p) : patterns[i] = p; }
+  patNow = Math.max(0, patterns.findIndex(p => p.name === name));
+  if (!chars[charNow]) charNow = Object.keys(chars)[0];
+}
+const drafts = () => JSON.parse(localStorage.getItem('clockDrafts') || '{}');
+
+// ---------------- what is being edited ----------------
+const pat = () => patterns[patNow];
+const boardsNow = () => tab === 'char' ? [chars[charNow]] : stageNow < 0 ? pat().start : pat().stages[stageNow].turn;
+const editingTurns = () => tab === 'pattern' && stageNow >= 0;
+const cols = () => tab === 'char' ? 4 : W;
+const spot = i => { const x = i % cols(), y = Math.floor(i / cols()); return { b: x >> 2, k: (y * 4 + x % 4) * 2, x, y }; };
+const chosen = () => selected.size ? [...selected] : editingTurns() ? Array.from({ length: cols() * 6 }, (_, i) => i) : [];
+const snapshot = () => tab === 'char' ? { tab, charNow, a: clone(chars[charNow]) } : { tab, name: pat().name, stageNow, p: clone(pat()) };
+function remember() { undo.push(snapshot()); if (undo.length > 200) undo.shift(); redo = []; }
+function restore(s) {
+  tab = s.tab;
+  if (tab === 'char') { charNow = s.charNow; chars[charNow] = s.a; }
+  else { const i = patterns.findIndex(p => p.name === s.name); if (i < 0) return; patNow = i; patterns[i] = s.p; stageNow = Math.min(s.stageNow, s.p.stages.length - 1); }
+}
+function step(from, to) { const s = from.pop(); if (!s) return; stop(); const now = s.tab; if (now !== tab) tab = now;
+  if (s.tab === 'char') charNow = s.charNow; else patNow = Math.max(0, patterns.findIndex(p => p.name === s.name));
+  to.push(snapshot()); restore(s); refresh(); }
+
+// change(top, bottom, x, y) -> [top, bottom], for every chosen clock
+function edit(change, silent) {
+  const list = chosen();
+  if (!list.length) { say('Click a clock first, or drag a box round several'); return; }
+  if (!silent) remember();
+  const fix = editingTurns() ? v => Math.max(-190, Math.min(190, q15(v))) : norm;
+  const boards = boardsNow(), linked = tab === 'pattern' && $('link').checked;
+  for (const i of list) {
+    const s = spot(i), r = change(boards[s.b][s.k], boards[s.b][s.k + 1], s.x, s.y).map(v => fix(Number(v) || 0));
+    for (let b = 0; b < boards.length; b++) if (b === s.b || linked) { boards[b][s.k] = r[0]; boards[b][s.k + 1] = r[1]; }
+  }
+  refresh();
+}
+
+// ---------------- drawing ----------------
+const view = $('view'), g = view.getContext('2d');
+let cell = 40, gap = 0;
+function size() {
+  const w = view.parentElement.clientWidth, c = cols();
+  cell = tab === 'char' ? Math.min(w / 4.4, 105) : w / (W + 0.9);
+  gap = tab === 'char' ? 0 : cell * 0.5;
+  const h = cell * 6.4, dpr = window.devicePixelRatio || 1;
+  view.style.height = h + 'px';
+  if (view.width !== Math.round(w * dpr) || view.height !== Math.round(h * dpr)) { view.width = Math.round(w * dpr); view.height = Math.round(h * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  view.left = (w - cell * c - gap) / 2;
+  view.w = w; view.h = h;
+}
+const centre = (x, y) => [view.left + (x + 0.5) * cell + (x >= 8 ? gap : 0), (y + 0.7) * cell];
+function hand(cx, cy, deg, colour, alpha) {                 // round at the shaft, square at the tip: 28.5 x 7 mm on 60 mm
+  g.save(); g.translate(cx, cy); g.rotate(deg * Math.PI / 180); g.globalAlpha = alpha; g.fillStyle = colour;
+  const w = cell * 0.117;
+  g.beginPath(); g.arc(0, 0, w / 2, 0, Math.PI); g.lineTo(-w / 2, -cell * 0.475); g.lineTo(w / 2, -cell * 0.475); g.closePath(); g.fill();
+  g.restore();
+}
+function arc(cx, cy, from, by, r, colour) {
+  if (!by) return;
+  const a = (from - 90) * Math.PI / 180, b = (from + by - 90) * Math.PI / 180, d = Math.sign(by);
+  g.strokeStyle = colour; g.lineWidth = Math.max(1.2, cell * 0.03); g.beginPath(); g.arc(cx, cy, r, a, b, by < 0); g.stroke();
+  const x = cx + r * Math.cos(b), y = cy + r * Math.sin(b), t = b + d * Math.PI / 2, s = cell * 0.09;
+  g.fillStyle = colour; g.beginPath(); g.moveTo(x + s * Math.cos(t), y + s * Math.sin(t));
+  g.lineTo(x + s * Math.cos(t + 2.3), y + s * Math.sin(t + 2.3)); g.lineTo(x + s * Math.cos(t - 2.3), y + s * Math.sin(t - 2.3)); g.fill();
+}
+function stageStart() {                                     // where the hands are when the stage begins, in the first round
+  const a = flat(pat().start).slice();
+  for (let i = 0; i < stageNow; i++) flat(pat().stages[i].turn).forEach((t, k) => a[k] += t * pat().stages[i].times);
+  return a;
+}
+let box = null;
+function draw(live) {
+  size();
+  g.clearRect(0, 0, view.w, view.h);
+  const c = live ? W : cols();
+  if (live && cols() !== W) { cell = view.w / (W + 0.9); gap = cell * 0.5; view.left = (view.w - cell * W - gap) / 2; }
+  const turns = !live && editingTurns(), a = live || (tab === 'say' ? wordAngles('') : turns ? stageStart() : flat(boardsNow()));
+  const colours = $('colours').checked, top = colours ? '#ffb000' : '#f4f4f2', bottom = colours ? '#5cc8ff' : '#f4f4f2';
+  for (let i = 0; i < c * 6; i++) {
+    const x = i % c, y = Math.floor(i / c), k = (x >> 2) * HANDS + (y * 4 + x % 4) * 2, [cx, cy] = centre(x, y);
+    if (!live && selected.has(i) && tab !== 'say') { g.fillStyle = '#24405f'; g.fillRect(cx - cell * 0.49, cy - cell * 0.49, cell * 0.98, cell * 0.98); }
+    g.strokeStyle = '#2b3038'; g.lineWidth = 1; g.beginPath(); g.arc(cx, cy, cell * 0.485, 0, 7); g.stroke();
+    if (turns) {
+      const t = flat(boardsNow());
+      hand(cx, cy, a[k + 1] + t[k + 1], bottom, 0.3); hand(cx, cy, a[k] + t[k], top, 0.3);
+      hand(cx, cy, a[k + 1], bottom, 1); hand(cx, cy, a[k], top, 1);
+      arc(cx, cy, a[k + 1], t[k + 1], cell * 0.2, bottom); arc(cx, cy, a[k], t[k], cell * 0.32, top);
+    } else { hand(cx, cy, a[k + 1], bottom, 1); hand(cx, cy, a[k], top, 1); }
+  }
+  if (c === W) { g.fillStyle = live && player.colon || tab === 'say' && !live ? '#ff5c5c' : '#3a2022'; for (const y of [2, 3]) { g.beginPath(); g.arc(view.left + 8 * cell + gap / 2, (y + 0.7) * cell, cell * 0.08, 0, 7); g.fill(); } }
+  if (box) { g.strokeStyle = '#ffb000'; g.strokeRect(Math.min(box.x0, box.x1), Math.min(box.y0, box.y1), Math.abs(box.x1 - box.x0), Math.abs(box.y1 - box.y0)); }
+}
+
+// ---------------- playing ----------------
+const blank = Array(HANDS).fill(225);
+const wordAngles = w => {                                   // as the clock does it; '' = the time now
+  if (!w) { const t = new Date(); w = String(t.getHours()).padStart(2, '0') + String(t.getMinutes()).padStart(2, '0'); }
+  if (w.length < 3) w = '_' + w;
+  return flat([...w.padEnd(4, '_')].map(c => chars[c] || blank));
+};
+function* asOnClock(p, seconds) {
+  yield { text: 'Going to the start' }; yield { shape: flat(p.start), atLeast: 5, after: 0.3 };
+  yield* patternMoves(p, settings.q, seconds);
+  yield { text: 'Back to the time' }; yield { shape: wordAngles('') };
+}
+function start(from, moves) { player = new Player(from, moves, settings.d); paused = false; lastFrame = 0; buttons(); requestAnimationFrame(frame); }
+function stop() { player = null; paused = false; buttons(); $('now').textContent = ''; }
+function frame(ms) {
+  if (!player) { draw(); return; }
+  if (!paused) {
+    const dt = lastFrame ? Math.min(0.1, (ms - lastFrame) / 1000) * +$('rate').value : 0;
+    const a = player.advance(dt);
+    if (!player.seg) { stop(); draw(); return; }
+    draw(a);
+    $('now').textContent = (player.text || '') + '  ' + player.t.toFixed(1) + ' s';
+  }
+  lastFrame = ms;
+  requestAnimationFrame(frame);
+}
+function play(real) {
+  if (player && !real) { paused = !paused; buttons(); return; }
+  const p = pat();
+  if (tab === 'pattern') {
+    if (checkPattern(p, settings.q, []).some(n => n[0] === 'bad' && n[1].startsWith('Stage'))) { say('Fix the red points first', true); return; }
+    if (real) start(wordAngles(''), asOnClock(p, 20));
+    else start(flat(p.start), (function* () { yield { hold: 0.8 }; yield* patternMoves(p, settings.q); })());
+  } else if (tab === 'char') {
+    start(wordAngles(''), (function* () { yield { text: 'From the time' }; yield { hold: 0.5 }; yield { shape: wordAngles(charNow.repeat(4)) }; yield { hold: 3 }; })());
+  } else {
+    const words = $('sayText').value.toUpperCase().trim().split(/\s+/).filter(Boolean);
+    const wrong = words.find(w => w.length > 4 || [...w].some(c => !chars[c]));
+    if (!words.length || wrong) { say(wrong ? '"' + wrong + '" doesn\'t fit: up to 4 characters that are in the list' : 'Type a word first', true); return; }
+    const then = patterns.find(x => x.name === $('sayPat').value);
+    start(wordAngles(''), (function* () {
+      for (const w of words) { yield { text: w }; yield { shape: wordAngles(w), after: Math.max(1, +$('saySec').value || 2) }; }
+      if (then) yield* asOnClock(then, Math.max(1, +$('sayPatSec').value || 10));
+      else { yield { text: 'Back to the time' }; yield { shape: wordAngles('') }; }
+    })());
+  }
+}
+function buttons() { $('play').textContent = !player ? 'Play' : paused ? 'Go on' : 'Pause'; $('stop').disabled = !player; }
+
+// ---------------- mouse ----------------
+let drag = null;
+const at = e => { const r = view.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+function clockAt(px, py) {
+  for (let i = 0; i < cols() * 6; i++) { const [cx, cy] = centre(i % cols(), Math.floor(i / cols())); if (Math.abs(px - cx) <= cell / 2 && Math.abs(py - cy) <= cell / 2) return i; }
+  return -1;
+}
+const angleAt = (i, px, py) => { const [cx, cy] = centre(i % cols(), Math.floor(i / cols())); return [Math.atan2(px - cx, cy - py) * 180 / Math.PI, Math.hypot(px - cx, py - cy)]; };
+view.onpointerdown = e => {
+  if (tab === 'say') return;
+  if (player) { stop(); draw(); }
+  const [x, y] = at(e), i = clockAt(x, y);
+  view.setPointerCapture(e.pointerId);
+  if (i >= 0 && !editingTurns() && !e.shiftKey) {
+    const [deg, r] = angleAt(i, x, y), s = spot(i), a = boardsNow()[s.b];
+    const off = [0, 1].map(h => { const d = Math.abs(norm(deg - a[s.k + h])); return Math.min(d, 360 - d); });
+    let h = off[1] < off[0] ? 1 : 0;
+    if (e.altKey) h = 1;
+    if (r > cell * 0.15 && off[h] < 20) { if (!selected.has(i)) selected = new Set([i]); remember(); drag = { i, h, moved: false }; refresh(); return; }
+  }
+  box = { x0: x, y0: y, x1: x, y1: y, keep: e.shiftKey ? new Set(selected) : new Set(), first: i };
+};
+view.onpointermove = e => {
+  const [x, y] = at(e);
+  if (drag) {
+    const snap = +$('snap').value, deg = Math.round(angleAt(drag.i, x, y)[0] / snap) * snap;
+    drag.moved = true;
+    edit((t, b) => drag.h ? [t, deg] : [deg, b], true);
+  } else if (box) {
+    box.x1 = x; box.y1 = y;
+    selected = new Set(box.keep);
+    const [l, r] = [box.x0, x].sort((a, b) => a - b), [t, b] = [box.y0, y].sort((a, b) => a - b);
+    if (r - l > 5 || b - t > 5) for (let i = 0; i < cols() * 6; i++) { const [cx, cy] = centre(i % cols(), Math.floor(i / cols())); if (cx + cell * .3 > l && cx - cell * .3 < r && cy + cell * .3 > t && cy - cell * .3 < b) selected.add(i); }
+    draw();
+  }
+};
+view.onpointerup = view.onpointercancel = () => {
+  if (drag && !drag.moved) undo.pop();
+  if (box) {
+    if (Math.abs(box.x1 - box.x0) <= 5 && Math.abs(box.y1 - box.y0) <= 5) {
+      selected = new Set(box.keep);
+      if (box.first >= 0) selected.has(box.first) ? selected.delete(box.first) : selected.add(box.first);
+    }
+    box = null;
+  }
+  drag = null;
+  refresh();
+};
+
+// ---------------- the panels ----------------
+const PALETTE = [[90,180],[270,180],[90,0],[270,0],[0,180],[90,270],[225,225], [0,0],[90,90],[180,180],[270,270],[45,225],[315,135],[45,45],
+                 [135,135],[315,315],[45,135],[225,315],[315,45],[135,225],[45,180]];
+for (const [t, b] of PALETTE) {
+  const el = document.createElement('button'), h = d => '<rect x="17.7" y="2" width="4.6" height="20" fill="#fff" transform="rotate(' + d + ' 20 20)"/>';
+  el.innerHTML = '<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="19" fill="#0b0c0e"/>' + h(t) + h(b) + '</svg>';
+  el.title = t === 225 && b === 225 ? 'unused clock' : t + ', ' + b;
+  el.setAttribute('aria-label', el.title);
+  el.onclick = () => edit(() => [t, b]);
+  $('palette').append(el);
+}
+const option = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; return o; };
+function refresh() {
+  for (const b of document.querySelectorAll('[data-tab]')) b.classList.toggle('on', b.dataset.tab === tab);
+  $('charCard').hidden = tab !== 'char'; $('patCard').hidden = tab !== 'pattern'; $('sayCard').hidden = tab !== 'say';
+  $('editCard').hidden = $('saveCard').hidden = tab === 'say';
+  $('playClock').hidden = tab !== 'pattern';
+  $('fillBox').hidden = tab === 'char';
+  $('charList').replaceChildren(...Object.keys(chars).map(c => option(c, c + (charChanged(c) ? '  (not saved)' : '')))); $('charList').value = charNow;
+  $('patList').replaceChildren(...patterns.map((p, i) => option(i, p.name + (patChanged(p) ? '  (not saved)' : '')))); $('patList').value = patNow;
+  const was = $('sayPat').value;
+  $('sayPat').replaceChildren(option('', 'the time'), ...patterns.map(p => option(p.name, p.name))); $('sayPat').value = patterns.some(p => p.name === was) ? was : '';
+  const turns = editingTurns();
+  $('help').textContent = tab === 'say' ? 'Words are separated by spaces, _ keeps short ones together: I_AM. Uses your unsaved characters and patterns too.'
+    : turns ? 'Bright = before the turn, faint = after it. With nothing selected, Set changes every clock. + is clockwise, - counter-clockwise, 0 stays still.'
+    : 'Drag a hand to turn it. Click a clock or drag a box to select, Shift adds. Then use the shapes on the right.' + (tab === 'pattern' ? ' This is where the hands go before the pattern starts.' : '');
+  $('editTitle').textContent = (turns ? 'Turn of the hands' : 'Hands') + (selected.size ? ' - ' + selected.size + ' selected' : turns ? ' - every clock' : ' - nothing selected');
+  $('shapeTools').hidden = turns;
+  if (tab !== 'say') {
+    const l = chosen(), s = l.length && spot(l[0]);
+    if (s && document.activeElement !== $('top') && document.activeElement !== $('bottom')) { $('top').value = boardsNow()[s.b][s.k]; $('bottom').value = boardsNow()[s.b][s.k + 1]; }
+    let notes, code;
+    if (tab === 'char') { notes = [['ok', charChanged(charNow) ? 'Ready to save.' : 'The same as in shapes.h.']]; code = charCode(charNow, chars[charNow]); }
+    else {
+      notes = checkPattern(pat(), settings.q, patterns.filter(p => p !== pat()).map(p => p.name));
+      const c = patternCode(pat()); code = c.block + '\n// and in the list PATTERNS:\n' + c.line;
+    }
+    $('notes').replaceChildren(...notes.map(([k, t]) => { const li = document.createElement('li'); li.className = k; li.textContent = t; return li; }));
+    $('code').value = code;
+    const changed = tab === 'char' ? charChanged(charNow) : patChanged(pat());
+    $('save').disabled = !changed || notes.some(n => n[0] === 'bad'); $('discard').disabled = !changed;
+  }
+  if (tab === 'pattern') {
+    const p = pat(), steps = [['Start shape', -1], ...p.stages.map((s, i) => ['Stage ' + (i + 1) + ': ' + s.times + ' x ' + spanOf(s) + ' deg' + (s.us ? ' at ' + s.us : ''), i])];
+    $('stages').replaceChildren(...steps.map(([t, i]) => { const b = document.createElement('button'); b.textContent = t; b.classList.toggle('on', i === stageNow); b.onclick = () => { stop(); stageNow = i; refresh(); }; return b; }));
+    if (document.activeElement !== $('patName')) $('patName').value = p.name;
+    $('patName').readOnly = !!inFile(p); $('patName').title = inFile(p) ? 'Press Copy to make a new one with another name' : '';
+    if (document.activeElement !== $('patWhat')) $('patWhat').value = p.what;
+    $('stageOpts').hidden = !turns;
+    if (turns) { const s = p.stages[stageNow]; if (document.activeElement !== $('times')) $('times').value = s.times; if (document.activeElement !== $('stageUs')) $('stageUs').value = s.us; }
+    $('dupStage').disabled = $('delStage').disabled = !turns; $('delStage').disabled ||= p.stages.length < 2;
+    $('upStage').disabled = stageNow < 1; $('downStage').disabled = !turns || stageNow >= p.stages.length - 1;
+    $('addStage').disabled = p.stages.length >= 16; $('dupStage').disabled ||= p.stages.length >= 16;
+  }
+  $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; $('paste').disabled = !clip;
+  buttons(); keepDrafts();
+  if (!player) draw();
+}
+const linkAuto = () => { $('link').checked = tab === 'pattern' && boardsNow().every(b => same(b, boardsNow()[0])); };
+function go(t) { stop(); tab = t; selected.clear(); if (t === 'pattern') linkAuto(); refresh(); }
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => go(b.dataset.tab);
+
+$('play').onclick = () => play(false); $('playClock').onclick = () => { stop(); play(true); }; $('stop').onclick = () => { stop(); draw(); };
+$('colours').onchange = () => { if (!player || paused) draw(player && player.advance(0)); };
+$('charList').onchange = e => { stop(); charNow = e.target.value; refresh(); };
+$('addChar').onclick = () => {
+  const c = $('newChar').value.toUpperCase();
+  if (!/^[!-~]$/.test(c) || '/+"'.includes(c)) { say('Type one letter, digit or sign first (not space, / + or ")', true); return; }
+  if (!chars[c]) chars[c] = blank.slice();
+  stop(); charNow = c; $('newChar').value = ''; selected.clear(); refresh();
+};
+$('charFrom').onclick = () => { const c = (prompt('Copy which character into ' + charNow + '?') || '').toUpperCase(); if (!c) return; if (!chars[c]) { say('There is no ' + c, true); return; } stop(); remember(); chars[charNow] = chars[c].slice(); refresh(); };
+$('patList').onchange = e => { stop(); patNow = +e.target.value; stageNow = -1; linkAuto(); refresh(); };
+function addPattern(p) { let n = p.name, i = 2; while (patterns.some(x => x.name === n)) n = p.name.slice(0, 13) + i++; p.name = n; patterns.push(p); stop(); patNow = patterns.length - 1; stageNow = -1; linkAuto(); refresh(); $('patName').focus(); $('patName').select(); }
+$('newPat').onclick = () => addPattern({ name: 'mine', what: 'made with the simulator', start: [0, 1, 2, 3].map(() => Array.from({ length: HANDS }, (_, i) => i % 2 ? 180 : 0)), stages: [{ times: 1, us: 0, turn: [0, 1, 2, 3].map(() => Array(HANDS).fill(45)) }] });
+$('dupPat').onclick = () => addPattern(clone(pat()));
+$('patName').oninput = e => { if (inFile(pat())) return; const n = e.target.value.toLowerCase(); if (patterns.some(p => p !== pat() && p.name === n)) { say('There is already a pattern called ' + n, true); return; } say(''); pat().name = n; refresh(); };
+$('patName').onblur = () => refresh();
+$('patWhat').oninput = e => { pat().what = e.target.value; refresh(); };
+$('link').onchange = () => { if ($('link').checked && !boardsNow().every(b => same(b, boardsNow()[0]))) { remember(); const b = boardsNow(); for (let i = 1; i < 4; i++) b[i] = b[0].slice(); say('Board 1 copied to the others - Undo brings them back'); } refresh(); };
+const stagesDo = f => () => { stop(); remember(); f(pat().stages); refresh(); };
+$('addStage').onclick = stagesDo(s => { s.splice(stageNow + 1, 0, { times: 1, us: 0, turn: [0, 1, 2, 3].map(() => Array(HANDS).fill(45)) }); stageNow++; $('link').checked = true; });
+$('dupStage').onclick = stagesDo(s => { s.splice(stageNow + 1, 0, clone(s[stageNow])); stageNow++; });
+$('delStage').onclick = stagesDo(s => { s.splice(stageNow, 1); stageNow = Math.min(stageNow, s.length - 1); });
+$('upStage').onclick = stagesDo(s => { s.splice(stageNow - 1, 0, s.splice(stageNow, 1)[0]); stageNow--; });
+$('downStage').onclick = stagesDo(s => { s.splice(stageNow + 1, 0, s.splice(stageNow, 1)[0]); stageNow++; });
+$('times').onchange = e => { remember(); pat().stages[stageNow].times = Math.round(+e.target.value); stop(); e.target.blur(); refresh(); };
+$('stageUs').onchange = e => { remember(); pat().stages[stageNow].us = Math.round(+e.target.value); stop(); e.target.blur(); refresh(); };
+const setBoth = () => { stop(); const t = $('top').value, b = $('bottom').value; edit(() => [t, b]); };
+$('apply').onclick = setBoth;
+$('top').onkeydown = $('bottom').onkeydown = e => { if (e.key === 'Enter') setBoth(); };
+$('rotL').onclick = () => edit((t, b) => [t - +$('snap').value, b - +$('snap').value]);
+$('rotR').onclick = () => edit((t, b) => [t + +$('snap').value, b + +$('snap').value]);
+$('swap').onclick = () => edit((t, b) => [b, t]);
+$('all').onclick = () => { selected = new Set(Array.from({ length: cols() * 6 }, (_, i) => i)); refresh(); };
+$('copy').onclick = () => {
+  const l = chosen().map(spot); if (!l.length) { say('Select what to copy first'); return; }
+  const x0 = Math.min(...l.map(s => s.x)), y0 = Math.min(...l.map(s => s.y));
+  clip = { turns: editingTurns(), cells: l.map(s => [s.x - x0, s.y - y0, boardsNow()[s.b][s.k], boardsNow()[s.b][s.k + 1]]) };
+  say(l.length + ' clocks copied. Select where the top left one goes, then Paste'); refresh();
+};
+$('paste').onclick = () => {
+  if (clip.turns !== editingTurns()) { say('Turns can only be pasted into a stage, and shapes into a shape', true); return; }
+  const l = selected.size ? chosen().map(spot) : [{ x: 0, y: 0 }], x0 = Math.min(...l.map(s => s.x)), y0 = Math.min(...l.map(s => s.y));
+  const map = new Map();
+  for (const [x, y, t, b] of clip.cells) if (x + x0 < cols() && y + y0 < 6) map.set((y + y0) * cols() + x + x0, [t, b]);
+  selected = new Set(map.keys()); edit((t, b, x, y) => map.get(y * cols() + x));
+};
+$('fill').onclick = () => {
+  const l = chosen().map(spot), x0 = Math.min(...l.map(s => s.x)), y0 = Math.min(...l.map(s => s.y)), v = id => +$(id).value || 0, t = v('top'), b = v('bottom'), c = v('perCol'), r = v('perRow');
+  if (l.length && c && l.some(s => s.b !== l[0].b)) $('link').checked = false;       // a wave runs across the boards
+  edit((_, __, x, y) => [t + (x - x0) * c + (y - y0) * r, b + (x - x0) * c + (y - y0) * r]);
+};
+$('undo').onclick = () => step(undo, redo); $('redo').onclick = () => step(redo, undo);
+for (const [id, k] of [['qPattern', 'q'], ['qDigits', 'd']]) {
+  $(id).value = settings[k];
+  $(id).onchange = e => { const v = Math.round(+e.target.value); if (v >= 40 && v <= 2000) settings[k] = v; e.target.value = settings[k]; localStorage.setItem('clockSpeeds', JSON.stringify(settings)); stop(); refresh(); };
+}
+document.onkeydown = e => {
+  if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
+  const k = e.key.toLowerCase();
+  if (k === ' ' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'SUMMARY') { e.preventDefault(); play(false); }
+  else if (e.ctrlKey && k === 'z') { e.preventDefault(); step(undo, redo); }
+  else if (e.ctrlKey && k === 'y') { e.preventDefault(); step(redo, undo); }
+  else if (e.ctrlKey && k === 'a' && tab !== 'say') { e.preventDefault(); $('all').click(); }
+};
+
+// ---------------- the file ----------------
+function useFile(text, name) {
+  try {
+    load(text, drafts()); opened = true; undo = []; redo = []; stop(); selected.clear();
+    if (stageNow >= pat().stages.length) stageNow = -1;
+    if (tab === 'pattern') linkAuto();
+    refresh();
+    say(base.problems.length ? 'Opened, but: ' + base.problems.join('; ') : 'Opened ' + name + ': ' + Object.keys(base.chars).length + ' characters, ' + base.patterns.length + ' patterns', base.problems.length > 0);
+  } catch (e) { say('Can\'t use that file: ' + e.message, true); }
+}
+$('open').onclick = async () => {
+  if (window.showOpenFilePicker) {
+    try { const [h] = await showOpenFilePicker({ types: [{ description: 'shapes.h', accept: { 'text/plain': ['.h'] } }] }); const f = await h.getFile(); handle = h; useFile(await f.text(), f.name); } catch (e) { if (e.name !== 'AbortError') say(e.message, true); }
+  } else { const i = document.createElement('input'); i.type = 'file'; i.accept = '.h'; i.onchange = async () => { if (i.files[0]) { handle = null; useFile(await i.files[0].text(), i.files[0].name); } }; i.click(); }
+};
+$('save').onclick = async () => {
+  if (!opened) { say('Press Open shapes.h first, so it is saved into your current file', true); return; }
+  try {
+    const now = handle ? await (await handle.getFile()).text() : fileText;      // your own edits since it was opened stay in
+    const text = tab === 'char' ? putChar(now, charNow, chars[charNow]) : putPattern(now, pat());
+    const back = parseShapes(text), p = tab === 'pattern' && back.patterns.find(x => x.name === pat().name);
+    if (tab === 'char' ? !same(back.chars[charNow] || [], chars[charNow]) : !p || plain(p) !== plain(pat())) throw new Error('the result didn\'t read back correctly, so nothing was written');
+    const what = tab === 'char' ? charNow : pat().name;
+    if (handle) { const w = await handle.createWritable(); await w.write(text); await w.close(); }
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = 'shapes.h'; a.click(); }
+    load(text, drafts()); refresh();
+    say(what + (handle ? ' saved in shapes.h - now upload esp32_time' : ' is in the downloaded shapes.h - put it in esp32_time, then upload'));
+  } catch (e) { say('Not saved: ' + e.message, true); }
+};
+$('discard').onclick = () => {
+  stop(); undo = []; redo = [];
+  if (tab === 'char') { if (base.chars[charNow]) chars[charNow] = base.chars[charNow].slice(); else { delete chars[charNow]; charNow = Object.keys(chars)[0]; } }
+  else { const b = inFile(pat()); if (b) patterns[patNow] = clone(b); else { patterns.splice(patNow, 1); patNow = Math.max(0, patNow - 1); } stageNow = -1; linkAuto(); }
+  refresh(); say('Changes discarded');
+};
+$('copyCode').onclick = async () => { try { await navigator.clipboard.writeText($('code').value); } catch (e) { $('code').select(); document.execCommand('copy'); } say('Code copied'); };
+
+load(fileText, drafts());
+linkAuto();
+say('Showing the copy built into this page. Press Open shapes.h for your current one');
+window.onresize = () => { if (!player) draw(); };
+refresh();
+</script></body></html>
