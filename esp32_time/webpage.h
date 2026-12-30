@@ -3,12 +3,12 @@
 const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clock of Clocks</title>
+<title>Clock of Clocks </title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; gap: 10px;
          padding: 12px; background: #14161a; color: #e8e8e8; font: 16px system-ui, sans-serif; }
-  h1 { font-size: 18px; margin: 0; display: flex; justify-content: space-between; }
+  h1 { font-size: 18px; margin: 0; display: flex; justify-content: space-between; color: #ffb000; }
   #state { font-weight: normal; font-size: 14px; color: #ff5c5c; }
   #state.on { color: #4cd964; }
   #log { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 10px; background: #000; border-radius: 8px;
@@ -20,7 +20,7 @@ const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
   button { font-size: 15px; padding: 11px 14px; border: 0; border-radius: 8px; background: #333a45; color: #fff; }
   form button { background: #2f6fd0; }
 </style></head><body>
-<h1>Clock of Clocks <span id="state">connecting...</span></h1>
+<h1>Clock of Clocks <span id="state">Connecting...</span></h1>
 <pre id="log"></pre>
 <div id="quick">
   <button data-c="x">Time only</button><button data-c="p 30">Pattern 30 s</button>
@@ -45,7 +45,7 @@ async function poll() {
       if (end) log.scrollTop = log.scrollHeight;
     }
     state('Connected', true);
-  } catch (e) { state('not answering'); }
+  } catch (e) { state('Not Answering'); }
   busy = false;
 }
 async function send(c) {
@@ -54,7 +54,7 @@ async function send(c) {
     if (!r.ok) throw 0;
     setTimeout(poll, 150);
     return true;
-  } catch (e) { state('not sent - try again'); return false; }
+  } catch (e) { state('Not Sent - Try Again'); return false; }
 }
 $('quick').onclick = e => { if (e.target.dataset.c) send(e.target.dataset.c); };
 $('f').onsubmit = async e => {
